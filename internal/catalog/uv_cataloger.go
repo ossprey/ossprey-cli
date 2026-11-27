@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,18 +80,22 @@ func (c *UVCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pk
 	parse := func(absPath string, loc file.Location) ([]pkg.Package, error) {
 		dir := filepath.Dir(absPath)
 		pkgs, err := runUV(ctx, c.uv, cache, dir, uvArgsForPyProject(dir, locked[dir]), loc)
-		if err != nil || !locked[dir] {
+		if !locked[dir] {
 			return pkgs, err
 		}
-		return c.coverLockDrift(ctx, cache, dir, pkgs, loc), nil
+		// A lock uv cannot export as written leaves the pyproject alone to read, so every part of it is resolved.
+		if err != nil && ctx.Err() == nil {
+			warn.Add(ctx, catalogerEntry("uv", relToRoot(c.root, err)))
+		}
+		return c.coverLockDrift(ctx, cache, dir, pkgs, loc, err != nil), nil
 	}
 	out, err := catalogByGlob(ctx, resolver, c.root, "**/pyproject.toml", "uv", parse)
 	return out, nil, err
 }
 
-// coverLockDrift adds what pyproject.toml declares that its uv.lock was not made from, since uv export --frozen reads only the lock.
-func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkgs []pkg.Package, loc file.Location) []pkg.Package {
-	d := checkUVLock(dir)
+// coverLockDrift adds what pyproject.toml declares that its uv.lock was not made from, since uv export --frozen reads only the lock; all treats every part as changed.
+func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkgs []pkg.Package, loc file.Location, all bool) []pkg.Package {
+	d := checkUVLock(dir, all)
 	lock := filepath.Join(dir, "uv.lock")
 	if r, err := filepath.Rel(c.root, lock); err == nil && filepath.IsLocal(r) {
 		lock = r
@@ -103,25 +108,53 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 			Item:  lock,
 		})
 	}
-	// One resolve per part, so groups the project declares in conflict, or one that fails, cost only their own coverage.
-	parts := d.groups
-	if d.project {
-		parts = append([]string{""}, parts...)
+	if !d.stale() {
+		return pkgs
 	}
-	for _, part := range parts {
-		fresh, err := runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, part), loc)
+	pins, skipped := pinFiles(cache, dir, d)
+	if skipped > 0 {
+		warn.Add(ctx, warn.Entry{
+			Class: "uv:pins-skipped",
+			One:   fmt.Sprintf("uv: %s: %d override or constraint entries are not plain requirements, so the resolve beside the lock ignored them", lock, skipped),
+			Many:  "uv: %d uv.lock projects have override or constraint entries that are not plain requirements, so the resolves beside their locks ignored them",
+			Item:  lock,
+		})
+	}
+	// One resolve per part, so parts the project declares in conflict, or one that fails, cost only their own coverage.
+	type part struct{ kind, name string }
+	var parts []part
+	if d.project {
+		parts = append(parts, part{})
+	}
+	for _, e := range d.extras {
+		parts = append(parts, part{"extra", e})
+	}
+	for _, g := range d.groups {
+		parts = append(parts, part{"group", g})
+	}
+	for _, pt := range parts {
+		fresh, err := runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, pt.kind, pt.name, pins), loc)
 		if err == nil {
 			pkgs = mergePackages(pkgs, fresh)
 			continue
 		}
+		if ctx.Err() != nil {
+			break // past the deadline every part fails alike, and scan.Run says so once
+		}
 		what := "dependencies"
-		if part != "" {
-			what = fmt.Sprintf("dependency group %q", part)
+		switch pt.kind {
+		case "extra":
+			what = fmt.Sprintf("extra %q", pt.name)
+		case "group":
+			what = fmt.Sprintf("dependency group %q", pt.name)
 		}
 		cause := err.Error()
 		var te *toolError
 		if errors.As(err, &te) {
 			cause = te.summary
+			if d, ok := uvDiagnostic(te.detail); ok {
+				cause = truncate(lowerFirst(d))
+			}
 		}
 		e := catalogerEntry("uv", relToRoot(c.root, err))
 		e.Class = "uv:stale-lock"
@@ -271,4 +304,29 @@ func parseUVOutput(out []byte, loc file.Location) []pkg.Package {
 		})
 	}
 	return pkgs
+}
+
+// uvDiagnostic is uv's "×" report, its wrapped lines joined and its first "╰─▶" cause appended, since uv prints progress such as "Updating <git url>" above it.
+func uvDiagnostic(lines []string) (string, bool) {
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "×") })
+	if start < 0 {
+		return "", false
+	}
+	head := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[start]), "×"))
+	for _, l := range lines[start+1:] {
+		l = strings.TrimSpace(l)
+		if rest, ok := strings.CutPrefix(l, "│"); ok {
+			head += " " + strings.TrimSpace(rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(l, "╰─▶"); ok {
+			sep := ": "
+			if strings.HasSuffix(head, ":") {
+				sep = " "
+			}
+			head += sep + strings.TrimSpace(rest)
+		}
+		break
+	}
+	return head, head != ""
 }

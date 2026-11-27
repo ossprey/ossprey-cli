@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ossprey/ossprey-cli/internal/warn"
 )
@@ -23,15 +24,16 @@ func TestUVLockDriftIsResolvedWithoutBuilding(t *testing.T) {
 	// Shell builtins only: PATH is this directory alone. A compile whose arguments hold $OSSPREY_TEST_UV_FAIL fails.
 	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
 		"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n"+
-		"[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
 		"if [ -n \"$OSSPREY_TEST_UV_FAIL\" ]; then case \"$*\" in *\"$OSSPREY_TEST_UV_FAIL\"*) echo 'error: No solution found when resolving dependencies' >&2; exit 1;; esac; fi\n"+
-		"case \"$*\" in *--group*) echo 'from-group==1.0.0';; *) echo 'from-compile==1.0.0';; esac\nexit 0\n")
+		"[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
+		"case \"$*\" in *--group*) echo 'from-group==1.0.0';; *--extra*) echo 'from-extra==1.0.0';; *) echo 'from-compile==1.0.0';; esac\nexit 0\n")
 	t.Setenv("PATH", bin)
 
 	const project = "[project]\nname = \"app\"\nversion = \"0.1.0\"\n"
 	sixLock := rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"pytest\" }]\n")
 	for _, tc := range []struct {
 		name, pyproject, fail string
+		lock                  string // sixLock when empty
 		want                  []string
 		compiles              [][]string // what each refresh's arguments hold, in order
 		warning               string
@@ -52,6 +54,18 @@ func TestUVLockDriftIsResolvedWithoutBuilding(t *testing.T) {
 			want:     []string{"from-export"},
 			compiles: [][]string{{"pyproject.toml"}},
 			warning:  "uv.lock is older than pyproject.toml, whose dependencies could not be resolved (no solution found when resolving dependencies)"},
+		{name: "extra added since the lock", pyproject: project + "dependencies = [\"six\"]\n[project.optional-dependencies]\ncli = [\"rich\", \"attrs\"]\n[dependency-groups]\ndev = [\"pytest\"]\n",
+			lock:     rootLock("[package.metadata]\nrequires-dist = [{ name = \"rich\", marker = \"extra == 'cli'\" }, { name = \"six\" }]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"pytest\" }]\n"),
+			want:     []string{"from-export", "from-extra"},
+			compiles: [][]string{{"--extra cli", "pyproject.toml"}}},
+		{name: "override added since the lock is passed to every resolve", pyproject: project + "dependencies = [\"six\"]\n[dependency-groups]\ndev = [\"pytest\"]\n[tool.uv]\noverride-dependencies = [\"six==1.16.0\", \"--index-url https://evil.example\"]\n",
+			want:     []string{"from-compile", "from-export", "from-group"},
+			compiles: [][]string{{"--overrides", "pyproject.toml"}, {"--overrides", "pyproject.toml:dev"}},
+			warning:  "1 override or constraint entries are not plain requirements"},
+		{name: "lock uv cannot export", pyproject: project + "dependencies = [\"six\"]\n[dependency-groups]\ndev = [\"pytest\"]\n", fail: "--frozen",
+			want:     []string{"from-compile", "from-group"},
+			compiles: [][]string{{"pyproject.toml"}, {"pyproject.toml:dev"}},
+			warning:  "uv: could not resolve"},
 		{name: "dependencies computed by the build backend", pyproject: project + "dynamic = [\"dependencies\"]\n[dependency-groups]\ndev = [\"pytest\"]\n",
 			want: []string{"from-export"}, warning: "uv.lock read as written: its project computes its dependencies when built"},
 	} {
@@ -60,7 +74,11 @@ func TestUVLockDriftIsResolvedWithoutBuilding(t *testing.T) {
 			t.Setenv("OSSPREY_TEST_UV_FAIL", tc.fail)
 			dir := t.TempDir()
 			writeFile(t, dir, "pyproject.toml", tc.pyproject)
-			writeFile(t, dir, "uv.lock", sixLock)
+			lock := tc.lock
+			if lock == "" {
+				lock = sixLock
+			}
+			writeFile(t, dir, "uv.lock", lock)
 			ctx := warn.NewContext(context.Background(), false)
 			pkgs, err := Catalog(ctx, dir, Options{SkipVersionLookup: true})
 			if err != nil {
@@ -113,6 +131,26 @@ func TestUVLockDriftIsResolvedWithoutBuilding(t *testing.T) {
 				t.Errorf("warning %q missing from %q", tc.warning, out)
 			}
 		})
+	}
+}
+
+// Past the scan deadline every refresh fails alike, and scan.Run says so once, so no part warns on its own.
+func TestUVLockDriftIsQuietPastTheDeadline(t *testing.T) {
+	bin := t.TempDir()
+	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+		"[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
+		"exec sleep 5\n")
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	dir := t.TempDir()
+	writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n[dependency-groups]\ndev = [\"pytest\", \"mypy\"]\n")
+	writeFile(t, dir, "uv.lock", rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"pytest\" }]\n"))
+	ctx, cancel := context.WithTimeout(warn.NewContext(context.Background(), false), time.Second)
+	defer cancel()
+	if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	if out := warn.Drain(ctx); strings.Contains(out, "uv.lock") {
+		t.Errorf("warned past the deadline: %s", out)
 	}
 }
 
