@@ -300,7 +300,7 @@ dev = [{ name = "pytest" }`) + "\n",
 			name:      "requires-python with no lower bound, refreshed from the oldest Python uv targets",
 			pyproject: project + "requires-python = \"<3.11\"\ndependencies = [\"six\", \"tomli; python_version < '3.9'\"]\n",
 			lock:      "version = 1\nrequires-python = \">=3.9, <3.11\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n",
-			want:      want{project: true, floor: "3.7"},
+			want:      want{project: true, floor: "3.6"},
 		},
 		{
 			name:      "compatible release respelled with a trailing zero, which uv reads as the same requirement",
@@ -443,14 +443,17 @@ func TestPlainRequirement(t *testing.T) {
 
 func TestSelfReference(t *testing.T) {
 	groups := map[string][]string{"dev": {"App[Test] ; python_version >= '3.9'", "pytest"}, "docs": {"app[docs,test]"}}
-	if got := selfReference("app", groups); got != "app[docs,test]" {
-		t.Errorf("selfReference = %q, want app[docs,test]", got)
+	if got, in := selfReference("app", groups); got != "app[docs,test]" || !slices.Equal(in, []string{"dev", "docs"}) {
+		t.Errorf("selfReference = %q in %v, want app[docs,test] in [dev docs]", got, in)
 	}
-	if got := selfReference("app", map[string][]string{"dev": {"pytest"}}); got != "" {
-		t.Errorf("selfReference with none = %q", got)
+	if got, in := selfReference("app", map[string][]string{"dev": {"pytest"}}); got != "" || in != nil {
+		t.Errorf("selfReference with none = %q in %v", got, in)
+	}
+	if args, _ := pinFiles(t.TempDir(), t.TempDir(), uvDrift{self: "app[test]"}); len(args) != 0 {
+		t.Errorf("a project with dynamic metadata was named by path: %v", args)
 	}
 	dir := t.TempDir()
-	args, skipped := pinFiles(t.TempDir(), dir, uvDrift{self: "app[test]"})
+	args, skipped := pinFiles(t.TempDir(), dir, uvDrift{self: "app[test]", static: true})
 	if skipped != 0 || len(args) != 2 || args[0] != "--overrides" {
 		t.Fatalf("pinFiles = %v, %d", args, skipped)
 	}

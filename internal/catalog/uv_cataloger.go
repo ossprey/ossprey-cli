@@ -161,7 +161,21 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 		parts = append(parts, part{"group", g})
 	}
 	for _, pt := range parts {
+		if pt.kind == "group" && !d.static && slices.Contains(d.selfGroups, pt.name) {
+			warn.Add(ctx, warn.Entry{
+				Class: "uv:stale-lock-buildable",
+				One:   fmt.Sprintf("uv: %s is older than pyproject.toml, whose dependency group %q names the project itself, which would have to be built to read, so only the lock covers it (run uv lock)", lock, pt.name),
+				Many:  "uv: %d uv.lock files are out of date for projects naming sources that resolving them could build, so only the locks cover them (OSSPREY_VERBOSE=1 lists them)",
+				Item:  fmt.Sprintf("%s: dependency group %q names the project", lock, pt.name),
+			})
+			continue
+		}
 		fresh, err := runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, pt.kind, pt.name, pins), loc)
+		// An older uv refuses the oldest Python a newer one targets, so the next oldest is tried.
+		for i := 1; err != nil && d.unbounded && i < len(lowestUVPythons) && strings.Contains(err.Error(), "is not supported"); i++ {
+			d.floor = lowestUVPythons[i]
+			fresh, err = runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, pt.kind, pt.name, pins), loc)
+		}
 		if err == nil {
 			pkgs = mergePackages(pkgs, fresh)
 			continue

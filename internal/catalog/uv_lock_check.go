@@ -94,6 +94,9 @@ type uvDrift struct {
 	overrides   []string // tool.uv override-dependencies, for the refresh
 	constraints []string // tool.uv constraint-dependencies, for the refresh
 	self        string   // the project, with the extras its dependency groups ask for, when a group names it
+	selfGroups  []string // the dependency groups that name the project itself
+	static      bool     // the project declares no dynamic metadata, so uv reads it without building
+	unbounded   bool     // requires-python sets no lower bound, so floor is the oldest Python uv may target
 	buildable   string   // what the pyproject names that a refresh could build, so none runs
 	localDrift  []string // local dependencies outside the scan whose pyproject.toml the lock was not made from
 }
@@ -166,7 +169,8 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 	}
 	hasProject := p.Project.Name != "" || len(p.Project.Dependencies) > 0 || len(p.Project.Dynamic) > 0
 	groups := pyprojectGroups(&p)
-	d.self = selfReference(p.Project.Name, groups)
+	d.self, d.selfGroups = selfReference(p.Project.Name, groups)
+	d.static = len(p.Project.Dynamic) == 0
 	everything := func() uvDrift {
 		d.project = hasProject && !depsDynamic
 		if !extrasDynamic {
@@ -187,7 +191,7 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 	lockFloor := requiresPythonFloor(lock.RequiresPython)
 	if d.floor == "" && strings.TrimSpace(p.Project.RequiresPython) != "" {
 		// A range with no lower bound admits every Python uv can target, so the refresh starts at its lowest.
-		d.floor = lowestUVPython
+		d.floor, d.unbounded = lowestUVPythons[0], true
 	}
 	if d.floor == "" {
 		d.floor = lockFloor
@@ -384,8 +388,8 @@ func insideDir(dir, p string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// lowestUVPython is the oldest Python uv pip compile --python-version accepts (uv 0.10.4 refuses 3.6).
-const lowestUVPython = "3.7"
+// lowestUVPythons are the oldest Pythons uv pip compile --python-version may accept, oldest first: uv 0.10.12 added 3.6, which 0.10.4 refuses.
+var lowestUVPythons = []string{"3.6", "3.7"}
 
 var exclusiveLower = regexp.MustCompile(`>\s*(\d)`)
 
@@ -451,26 +455,26 @@ func droppedReq(reqs []string, locked []uvLockReq, src uvSources) bool {
 	return false
 }
 
-// selfReference is the project as its dependency groups name it, with every extra they ask for, or "" when none does.
-func selfReference(name string, groups map[string][]string) string {
+// selfReference is the project as its dependency groups name it, with every extra they ask for, and the groups that do; "" when none does.
+func selfReference(name string, groups map[string][]string) (string, []string) {
 	if name == "" {
-		return ""
+		return "", nil
 	}
-	found := false
-	var extras []string
-	for _, reqs := range groups {
+	var extras, in []string
+	for g, reqs := range groups {
 		for _, r := range reqs {
 			r, _ = cutMarker(r)
 			if m := pep508Head.FindStringSubmatch(r); m != nil && canonicalPackageName(m[1]) == canonicalPackageName(name) {
-				found = true
+				in = append(in, g)
 				extras = append(extras, strings.Split(m[2], ",")...)
 			}
 		}
 	}
-	if !found {
-		return ""
+	if len(in) == 0 {
+		return "", nil
 	}
-	return nameKey(name, extras)
+	slices.Sort(in)
+	return nameKey(name, extras), slices.Compact(in)
 }
 
 // pyprojectGroups is each dependency group's requirements with its include-group entries expanded, as uv records them, and tool.uv.dev-dependencies under "dev" as uv merges them.
@@ -808,7 +812,8 @@ func uvRefreshArgs(dir, floor, kind, name string, extra []string) []string {
 // pinFiles writes the refresh's overrides and constraints, which uv pip compile does not read from a pyproject, plus an override sending a group's reference to the project itself to dir, keeping only plain requirements.
 func pinFiles(cache, dir string, d uvDrift) (args []string, skipped int) {
 	overrides := d.overrides
-	if d.self != "" {
+	// Only a project uv reads statically is named by path: one with dynamic metadata would have to be built.
+	if d.self != "" && d.static {
 		p := filepath.ToSlash(dir)
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p

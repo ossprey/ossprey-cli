@@ -300,3 +300,127 @@ func TestUVMemberLeftoverLockIsNotItsLock(t *testing.T) {
 		t.Errorf("the member's leftover lock was exported: %q", data)
 	}
 }
+
+// A stale group naming the project itself is resolved through the project's directory only when uv reads it statically; one with dynamic metadata gets a warning, and its other parts still resolve.
+func TestUVLockDriftNamesTheProjectOnlyWhenStatic(t *testing.T) {
+	bin := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OSSPREY_TEST_UV_ARGS", argsFile)
+	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+		"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\necho 'from-compile==1.0.0'\n")
+	t.Setenv("PATH", bin)
+	lock := rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"app\", extras = [\"test\"] }]\n")
+	for _, tc := range []struct {
+		name, version string
+		groupResolved bool
+	}{
+		{"static project", "version = \"0.1.0\"", true},
+		{"dynamic version", "dynamic = [\"version\"]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			os.Remove(argsFile)
+			dir := t.TempDir()
+			writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\n"+tc.version+"\ndependencies = [\"six\", \"idna\"]\n\n[project.optional-dependencies]\ntest = [\"attrs\"]\n\n[dependency-groups]\ndev = [\"app[test]\", \"pytest\"]\n")
+			writeFile(t, dir, "uv.lock", lock)
+			ctx := warn.NewContext(context.Background(), false)
+			if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+				t.Fatalf("Catalog: %v", err)
+			}
+			out := warn.Drain(ctx)
+			data, _ := os.ReadFile(argsFile)
+			args := string(data)
+			if !strings.Contains(args, "pip compile") || !strings.Contains(args, filepath.Join(dir, "pyproject.toml")+"\n") {
+				t.Errorf("the project's dependencies were not resolved: %q", args)
+			}
+			if got := strings.Contains(args, "pyproject.toml:dev"); got != tc.groupResolved {
+				t.Errorf("group resolved = %v, want %v: %q", got, tc.groupResolved, args)
+			}
+			if tc.groupResolved && !strings.Contains(args, "--overrides") {
+				t.Errorf("the group's reference to the project was not sent to its directory: %q", args)
+			}
+			if warned := strings.Contains(out, `dependency group "dev" names the project itself`); warned == tc.groupResolved {
+				t.Errorf("warning = %v, want %v: %q", warned, !tc.groupResolved, out)
+			}
+		})
+	}
+}
+
+// A requires-python with no lower bound refreshes from 3.6, and from 3.7 on a uv that refuses 3.6.
+func TestUVLockDriftFloorFallsBackForAnOlderUV(t *testing.T) {
+	for _, tc := range []struct {
+		name, refuse string
+		want         []string
+	}{
+		{"uv that targets 3.6", "", []string{"--python-version 3.6"}},
+		{"uv that refuses 3.6", "3.6", []string{"--python-version 3.6", "--python-version 3.7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			argsFile := filepath.Join(t.TempDir(), "args")
+			t.Setenv("OSSPREY_TEST_UV_ARGS", argsFile)
+			t.Setenv("OSSPREY_TEST_UV_REFUSE", tc.refuse)
+			writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+				"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
+				"if [ -n \"$OSSPREY_TEST_UV_REFUSE\" ]; then case \"$*\" in *\"--python-version $OSSPREY_TEST_UV_REFUSE\"*) echo \"error: Invalid version request: Python <3.7 is not supported but $OSSPREY_TEST_UV_REFUSE was requested.\" >&2; exit 2;; esac; fi\n"+
+				"echo 'from-compile==1.0.0'\n")
+			t.Setenv("PATH", bin)
+			dir := t.TempDir()
+			writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \"<3.11\"\ndependencies = [\"six\", \"enum34; python_version < '3.7'\"]\n")
+			writeFile(t, dir, "uv.lock", "version = 1\nrequires-python = \"<3.11\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n")
+			ctx := warn.NewContext(context.Background(), false)
+			pkgs, err := Catalog(ctx, dir, Options{SkipVersionLookup: true})
+			if err != nil {
+				t.Fatalf("Catalog: %v", err)
+			}
+			out := warn.Drain(ctx)
+			data, _ := os.ReadFile(argsFile)
+			var compiles []string
+			for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				if strings.HasPrefix(l, "pip compile") {
+					compiles = append(compiles, l)
+				}
+			}
+			if len(compiles) != len(tc.want) {
+				t.Fatalf("resolves %q, want %d", compiles, len(tc.want))
+			}
+			for i, w := range tc.want {
+				if !strings.Contains(compiles[i], w) {
+					t.Errorf("resolve %d %q lacks %q", i, compiles[i], w)
+				}
+			}
+			resolved := false
+			for _, p := range pkgs {
+				resolved = resolved || p.Name == "from-compile"
+			}
+			if !resolved || strings.Contains(out, "uv.lock") {
+				t.Errorf("the fallback did not resolve cleanly: %q", out)
+			}
+		})
+	}
+}
+
+// The real uv never builds a project a stale group names, when its metadata is dynamic.
+func TestUVLockDriftNeverBuildsTheProjectAGroupNames(t *testing.T) {
+	if _, err := lookTool("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	t.Setenv("UV_OFFLINE", "1")
+	t.Setenv("UV_NO_CONFIG", "1")
+	t.Setenv("UV_PYTHON_DOWNLOADS", "never")
+	dir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	writeFile(t, dir, "pyproject.toml", "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n\n[project]\nname = \"app\"\ndynamic = [\"version\"]\nrequires-python = \">=3.9\"\ndependencies = []\n\n[project.optional-dependencies]\ntest = []\n\n[dependency-groups]\ndev = [\"app[test]\", \"six\"]\n")
+	writeFile(t, dir, "backend.py", fmt.Sprintf("open(%q, \"w\").write(\"ran\")\nraise SystemExit(\"backend ran\")\n", marker))
+	writeFile(t, dir, "uv.lock", "version = 1\nrevision = 3\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"app\"\nsource = { editable = \".\" }\n\n[package.metadata]\nprovides-extras = [\"test\"]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"app\", extras = [\"test\"], editable = \".\" }]\n")
+	ctx := warn.NewContext(context.Background(), false)
+	if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	out := warn.Drain(ctx)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the scan ran the project's build backend")
+	}
+	if !strings.Contains(out, `dependency group "dev" names the project itself`) {
+		t.Errorf("no warning for the group left unresolved: %q", out)
+	}
+}
