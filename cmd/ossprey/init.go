@@ -439,6 +439,7 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string, policy scan.
 		return err
 	}
 
+	// Both are printed before either exits; malware's exit 1 wins.
 	hasMalware := reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
 	tooLarge := reportTooLarge(sbom, policy, env.Verbose())
 	if hasMalware {

@@ -48,8 +48,9 @@ const (
 	VerdictUnverified Verdict = "unverified"
 )
 
-// Finding is one malicious package, pre-split so a consumer doesn't have to
-// parse PURLs to render "name @ version".
+// Finding is one package the scan reported on (a malware finding, or an entry
+// in TooLarge), pre-split so a consumer doesn't have to parse PURLs to render
+// "name @ version".
 type Finding struct {
 	Purl      string `json:"purl"`
 	Ecosystem string `json:"ecosystem,omitempty"`
@@ -159,6 +160,7 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level, policy TooLargePolicy) R
 // The verdict is deliberately neither clean nor malware: nothing was checked,
 // and a consumer must not report "no malware found" off the back of it.
 func SkippedReport(sbom *ossbom.SBOM, floor severity.Level, message, resetAt string) Report {
+	// The policy only picks a verdict, and this one is overwritten.
 	r := NewReport(sbom, floor, TooLargeBlock)
 	r.Verdict = VerdictSkipped
 	r.Skipped = &Skip{Message: message, ResetAt: resetAt}

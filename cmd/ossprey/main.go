@@ -358,6 +358,7 @@ func newScanCmd() *cobra.Command {
 				return err
 			}
 
+			// Both are printed before either exits; malware's exit 1 wins.
 			hasMalware := reportMalware(sbom, floor)
 			tooLarge := reportTooLarge(sbom, tooLargePolicy, verbose || env.Verbose())
 			if hasMalware {
@@ -514,6 +515,7 @@ func newCheckCmd() *cobra.Command {
 				return err
 			}
 
+			// Both are printed before either exits; malware's exit 1 wins.
 			hasMalware := reportMalware(sbom, floor)
 			tooLarge := reportTooLarge(sbom, tooLargePolicy, env.Verbose())
 			if hasMalware {
