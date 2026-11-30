@@ -154,8 +154,9 @@ ossprey scan . --report report.json
 `unscanned` is how many of `components` the platform did not check: packages in
 an ecosystem it does not scan, packages it only matched against known
 advisories, and packages the registry did not have. It is
-omitted when zero, so on a `clean` or `malware` verdict its absence means full
-coverage. On a `skipped` verdict nothing was checked at all, so read the verdict
+omitted when zero. On a `clean` verdict its absence means full coverage; on a
+`malware` verdict it does only when `too_large` is absent too, since a package
+too large to verify is not counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
 rather than this field.
 
 A `clean` verdict with a non-zero `unscanned` means nothing was flagged in the

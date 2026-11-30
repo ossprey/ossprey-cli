@@ -186,7 +186,14 @@ const FindingTooLarge = "TOO_LARGE"
 // too-large package let through by the user's policy is never claimed as
 // checked.
 func (s *SBOM) Unverified() int {
-	return min(s.Unscanned()+len(s.TooLarge()), len(s.Components))
+	// Counted per purl: one component can carry several skip findings.
+	seen := map[string]bool{}
+	for _, f := range s.Findings {
+		if unscannedTypes[f.Type] || f.Type == FindingTooLarge {
+			seen[f.Purl] = true
+		}
+	}
+	return min(len(seen), len(s.Components))
 }
 
 // TooLarge returns the TOO_LARGE findings, one per purl, in response order.

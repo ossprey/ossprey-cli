@@ -95,3 +95,18 @@ func TestTooLargeIsNotUnscanned(t *testing.T) {
 		t.Errorf("TooLarge = %+v, want the one huge purl", got)
 	}
 }
+
+// One component carrying a skip finding and a TOO_LARGE finding is still one
+// unverified package.
+func TestUnverifiedCountsEachComponentOnce(t *testing.T) {
+	s := New(Environment{})
+	s.AddComponent(Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+	s.AddComponent(Component{Name: "fine", Version: "1.0.0", Type: "npm"})
+	s.Findings = []Finding{
+		{Purl: "pkg:npm/huge@1.0.0", Type: "UNSUPPORTED"},
+		{Purl: "pkg:npm/huge@1.0.0", Type: FindingTooLarge},
+	}
+	if got := s.Unverified(); got != 1 {
+		t.Errorf("Unverified = %d, want 1", got)
+	}
+}

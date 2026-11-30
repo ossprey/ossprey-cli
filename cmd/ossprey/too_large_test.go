@@ -163,7 +163,7 @@ func TestMalwareAndTooLargeExitsAsMalware(t *testing.T) {
 	url := tooLargeAPI(t, true)
 	report := filepath.Join(t.TempDir(), "report.json")
 
-	res := runMain(t, project, nil, "scan", ".", "--url", url, "--api-key", "k", "--report", report)
+	res := runMain(t, project, []string{"OSSPREY_ON_TOO_LARGE=block"}, "scan", ".", "--url", url, "--api-key", "k", "--report", report)
 	if res.code != 1 {
 		t.Fatalf("exit = %d, want 1 (malware)\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
 	}
