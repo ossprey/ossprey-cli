@@ -155,10 +155,6 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 	if _, err := decodeTOML(data, &p); err != nil {
 		return uvDrift{}
 	}
-	// uv reads a workspace member from its root's lock, so a lock left beside a member says nothing.
-	if !all && uvWorkspaceMember(dir) {
-		return uvDrift{}
-	}
 	depsDynamic := slices.Contains(p.Project.Dynamic, "dependencies")
 	extrasDynamic := slices.Contains(p.Project.Dynamic, "optional-dependencies")
 	d := uvDrift{

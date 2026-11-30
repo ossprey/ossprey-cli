@@ -269,3 +269,34 @@ func TestUVLockDriftNeverBuildsAWorkspaceMember(t *testing.T) {
 		t.Errorf("no warning that the out-of-date lock was left unresolved: %q", out)
 	}
 }
+
+// A workspace member's leftover uv.lock is not the one uv reads, so the member compiles from its manifest like every other member, and a dependency it adds is resolved.
+func TestUVMemberLeftoverLockIsNotItsLock(t *testing.T) {
+	bin := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OSSPREY_TEST_UV_ARGS", argsFile)
+	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+		"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\necho 'from-compile==1.0.0'\n")
+	t.Setenv("PATH", bin)
+	root := t.TempDir()
+	member := filepath.Join(root, "pkgs", "member")
+	if err := os.MkdirAll(member, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "pyproject.toml", "[tool.uv.workspace]\nmembers = [\"pkgs/*\"]\n")
+	writeFile(t, member, "pyproject.toml", "[project]\nname = \"member\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n")
+	writeFile(t, member, "uv.lock", rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n"))
+
+	ctx := warn.NewContext(context.Background(), false)
+	if _, err := Catalog(ctx, root, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	_ = warn.Drain(ctx)
+	data, _ := os.ReadFile(argsFile)
+	if !strings.Contains(string(data), "pip compile") || !strings.Contains(string(data), filepath.Join(member, "pyproject.toml")) {
+		t.Errorf("the member was not compiled from its manifest: %q", data)
+	}
+	if strings.Contains(string(data), "export --directory "+member) {
+		t.Errorf("the member's leftover lock was exported: %q", data)
+	}
+}

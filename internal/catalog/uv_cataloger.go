@@ -74,7 +74,10 @@ func (c *UVCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pk
 	locked := map[string]bool{}
 	if locks, err := resolver.FilesByGlob("**/uv.lock"); err == nil {
 		for _, l := range locks {
-			locked[filepath.Dir(hostPath(c.root, l.RealPath))] = true
+			// uv reads a workspace member from its root's lock, so a lock left beside a member is not its lock: the member compiles from its manifest as every other member does.
+			if dir := filepath.Dir(hostPath(c.root, l.RealPath)); !uvWorkspaceMember(dir) {
+				locked[dir] = true
+			}
 		}
 	}
 	parse := func(absPath string, loc file.Location) ([]pkg.Package, error) {

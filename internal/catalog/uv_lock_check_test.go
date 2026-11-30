@@ -513,23 +513,20 @@ func TestBuildable(t *testing.T) {
 	}
 }
 
-// A lock left beside a workspace member is not the one uv reads, so it is never compared.
-func TestCheckUVLockSkipsAMembersLeftoverLock(t *testing.T) {
+func TestUVWorkspaceMember(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "pyproject.toml", "[tool.uv.workspace]\nmembers = [\"pkgs/*\"]\nexclude = [\"pkgs/standalone\"]\n")
-	for _, m := range []string{"member", "standalone"} {
+	for m, want := range map[string]bool{"member": true, "standalone": false} {
 		dir := filepath.Join(root, "pkgs", m)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, dir, "pyproject.toml", "[project]\nname = \""+m+"\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n")
-		writeFile(t, dir, "uv.lock", dist("    { name = \"six\" },\n"))
+		if got := uvWorkspaceMember(dir); got != want {
+			t.Errorf("uvWorkspaceMember(%s) = %v, want %v", m, got, want)
+		}
 	}
-	if d := checkUVLock(filepath.Join(root, "pkgs", "member"), root, false); d.stale() {
-		t.Errorf("a member's leftover lock read as stale: %+v", d)
-	}
-	if d := checkUVLock(filepath.Join(root, "pkgs", "standalone"), root, false); !d.project {
-		t.Errorf("an excluded project's own lock was not compared: %+v", d)
+	if uvWorkspaceMember(root) {
+		t.Error("the workspace root read as its own member")
 	}
 }
 
