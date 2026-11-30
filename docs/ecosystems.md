@@ -25,31 +25,10 @@ crate with no `Cargo.lock` always catalogues direct dependencies only.
 
 A `uv.lock` is read as written. uv is never asked to check it against the
 project, because that check builds the project, running its `setup.py` or
-build backend. Instead the scan compares `pyproject.toml` with the
-requirements uv recorded in the lock: the dependencies, each extra and each
-dependency group, with their extras, version ranges and sources (a URL, git
-revision, path, workspace member or index), plus `requires-python` and uv's
-override and constraint lists. Each part that changed since the lock was
-written is also resolved with `uv pip compile --no-build`, on its own and from
-the lowest Python the project supports, and the results are scanned with the
-lock's; when uv cannot export the lock at all, every part is resolved this
-way. A part that fails to resolve, for example because it needs a build or the
-index is unreachable, gets a warning that gives the cause and says only the
-lock covers it. A changed environment marker is noticed only when it is
-removed.
-
-That resolve never runs for a project that names a local directory, a
-workspace member or a git repository as a source, or as a direct reference,
-because uv builds those to read them even when told not to build anything.
-For such a project an out-of-date lock gets a warning that says so, and only
-the lock is scanned until `uv lock` is run. A local dependency outside the
-scanned directory whose `pyproject.toml` declares something the lock was not
-made from gets the same warning.
-
-A project that computes
-its dependencies in its build (`dynamic = ["dependencies"]`) cannot be checked
-against its lock without running that build, so its lock is read as written,
-with a warning.
+build backend. When `pyproject.toml` lists a dependency the lock does not
+record, the scan names it in a warning and does not scan it; run `uv lock` to
+cover it. A project that computes its dependencies in its build
+(`dynamic = ["dependencies"]`) gets a warning that its lock is read as written.
 
 A `Cargo.toml` range takes its version only from its own workspace's
 `Cargo.lock`, the one beside its workspace root (chosen as described below) or
