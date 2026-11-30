@@ -34,10 +34,23 @@ const (
 	// malware found" is hiding a finding we deliberately surfaced. Consumers
 	// that only know clean/malware/skipped should treat it as non-failing.
 	VerdictInformational Verdict = "informational"
+	// VerdictTooLarge is a scan that flagged nothing as malware but could not
+	// verify at least one package because it is over the platform's size
+	// limit; TooLarge lists them. It fails the run (exit 2), since padding a
+	// package past the limit is an evasion, so a consumer must never read it
+	// as clean. Malware still wins the verdict when both are present, and
+	// TooLarge is filled either way.
+	VerdictTooLarge Verdict = "too_large"
+	// VerdictUnverified is the same outcome under the warn or allow policy:
+	// no malware was flagged, a package was too large to verify, and the user
+	// chose not to fail on it. Non-failing (exit 0), but never "clean", since
+	// TooLarge names packages nobody checked.
+	VerdictUnverified Verdict = "unverified"
 )
 
-// Finding is one malicious package, pre-split so a consumer doesn't have to
-// parse PURLs to render "name @ version".
+// Finding is one package the scan reported on (a malware finding, or an entry
+// in TooLarge), pre-split so a consumer doesn't have to parse PURLs to render
+// "name @ version".
 type Finding struct {
 	Purl      string `json:"purl"`
 	Ecosystem string `json:"ecosystem,omitempty"`
@@ -80,15 +93,23 @@ type Report struct {
 	Unscanned     int       `json:"unscanned,omitempty"`
 	Findings      []Finding `json:"findings"`
 	Informational []Finding `json:"informational,omitempty"`
-	Skipped       *Skip     `json:"skipped,omitempty"`
+	// TooLarge lists packages the platform could not verify because they are
+	// over its size limit. Omitted when empty, so a consumer that predates it
+	// sees no change on any other scan.
+	TooLarge []Finding `json:"too_large,omitempty"`
+	Skipped  *Skip     `json:"skipped,omitempty"`
 }
 
 // NewReport summarises a scanned SBOM: "malware" when any finding is at or
-// above the failing severity floor, "informational" when it found only findings
+// above the failing severity floor, "too_large" when none is but a package was
+// too large to verify, "informational" when it found only findings
 // below it, "clean" when it found nothing. Findings are split across the two
 // arrays by the same floor that decides the exit code, so a caller that lowers
 // the floor cannot end up with a report that disagrees with its own exit status.
-func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
+//
+// policy decides what a too-large package does to the verdict: "too_large"
+// under block, "unverified" under warn or allow. TooLarge is filled either way.
+func NewReport(sbom *ossbom.SBOM, floor severity.Level, policy TooLargePolicy) Report {
 	r := Report{
 		Verdict:    VerdictClean,
 		Project:    sbom.Env.Project,
@@ -116,9 +137,19 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
 		}
 		r.Informational = append(r.Informational, f)
 	}
+	for _, tl := range sbom.TooLarge() {
+		eco, name, version := parsePurl(tl.Purl)
+		r.TooLarge = append(r.TooLarge, Finding{
+			Purl: tl.Purl, Ecosystem: eco, Name: name, Version: version, Type: tl.Type,
+		})
+	}
 	switch {
 	case len(r.Findings) > 0:
 		r.Verdict = VerdictMalware
+	case len(r.TooLarge) > 0 && policy == TooLargeWarn, len(r.TooLarge) > 0 && policy == TooLargeAllow:
+		r.Verdict = VerdictUnverified
+	case len(r.TooLarge) > 0:
+		r.Verdict = VerdictTooLarge
 	case len(r.Informational) > 0:
 		r.Verdict = VerdictInformational
 	}
@@ -129,7 +160,8 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
 // The verdict is deliberately neither clean nor malware: nothing was checked,
 // and a consumer must not report "no malware found" off the back of it.
 func SkippedReport(sbom *ossbom.SBOM, floor severity.Level, message, resetAt string) Report {
-	r := NewReport(sbom, floor)
+	// The policy only picks a verdict, and this one is overwritten.
+	r := NewReport(sbom, floor, TooLargeBlock)
 	r.Verdict = VerdictSkipped
 	r.Skipped = &Skip{Message: message, ResetAt: resetAt}
 	return r

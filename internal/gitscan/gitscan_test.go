@@ -232,3 +232,91 @@ func TestRun_PassiveSubmitsAfterGit(t *testing.T) {
 		t.Errorf("order = %v, submitOnly = %v", order, c.checks[0].SubmitOnly)
 	}
 }
+
+// A repo too large to verify is refused: unlike a GitHub lookup error, this
+// is a verdict the platform reached, and padding past the limit is an evasion.
+func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
+	fakeGitHub(t)
+	c := stub(t, false)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
+	if !errors.Is(err, forward.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Errorf("git ran on a repo too large to verify: execs=%v handoffs=%v", c.execs, c.handoffs)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// markTooLarge makes the stubbed check report every component TOO_LARGE, on
+// top of whatever stub set up. Call it after stub.
+func markTooLarge() {
+	inner := checkFn
+	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
+		sbom, err := inner(ctx, o)
+		for _, comp := range sbom.Components {
+			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
+		}
+		return sbom, err
+	}
+}
+
+// Malware returns first, but the too-large repo is still named.
+func TestRun_MalwareBlockStillNamesTooLarge(t *testing.T) {
+	fakeGitHub(t)
+	stub(t, true)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
+	if !errors.Is(err, forward.ErrBlocked) {
+		t.Fatalf("err = %v, want ErrBlocked", err)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") {
+		t.Errorf("too-large repo not named beside the malware block:\n%s", out)
+	}
+}
+
+// warn lets git run with a warning, and no clean claim for the repo.
+func TestRun_TooLargeWarnRunsGit(t *testing.T) {
+	fakeGitHub(t)
+	c := stub(t, false)
+	markTooLarge()
+	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeWarn, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.handoffs) != 1 {
+		t.Errorf("handoffs = %v, want git run once", c.handoffs)
+	}
+	out := errOut.(*bytes.Buffer).String()
+	if !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// An unreadable OSSPREY_ON_TOO_LARGE is read only at the gate: `git status`
+// still runs, while a checked command is refused with the policy's error
+// before git runs.
+func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
+	bad := func() (scan.TooLargePolicy, error) {
+		return "", errors.New("OSSPREY_ON_TOO_LARGE: unknown policy")
+	}
+	fakeGitHub(t)
+	c := stub(t, false)
+	if err := Run(context.Background(), Options{Args: []string{"status"}, OnTooLarge: bad}); err != nil {
+		t.Fatalf("git status: err = %v, want forwarded", err)
+	}
+	if len(c.checks) != 0 || len(c.execs)+len(c.handoffs) != 1 {
+		t.Fatalf("git status not forwarded untouched: checks=%d execs=%v handoffs=%v", len(c.checks), c.execs, c.handoffs)
+	}
+
+	c = stub(t, false)
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: bad})
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") {
+		t.Fatalf("gated command: err = %v, want the policy error", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Fatalf("git ran despite an unreadable policy: execs=%v handoffs=%v", c.execs, c.handoffs)
+	}
+}

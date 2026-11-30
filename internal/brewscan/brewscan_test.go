@@ -519,3 +519,85 @@ func TestRun_PassiveRunsBrewBeforeAnyLookup(t *testing.T) {
 		t.Errorf("order = %v, want brew first", order)
 	}
 }
+
+func TestRun_TooLargeBlocksBrew(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
+	if !errors.Is(err, forward.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if len(c.execs)+len(c.handoffs) != 0 {
+		t.Errorf("brew ran despite a source too large to verify")
+	}
+}
+
+// markTooLarge makes the stubbed check report every component TOO_LARGE, on
+// top of whatever stub set up. Call it after stub.
+func markTooLarge() {
+	inner := checkFn
+	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
+		sbom, err := inner(ctx, o)
+		for _, comp := range sbom.Components {
+			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
+		}
+		return sbom, err
+	}
+}
+
+// Malware returns first, but the too-large source is still named (review
+// comment 4740621111).
+func TestRun_MalwareBlockStillNamesTooLarge(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	stub(t, true)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
+	if !errors.Is(err, forward.ErrBlocked) {
+		t.Fatalf("err = %v, want ErrBlocked", err)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") {
+		t.Errorf("too-large source not named beside the malware block:\n%s", out)
+	}
+}
+
+func TestRun_TooLargeWarnRunsBrew(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	markTooLarge()
+	if err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeWarn, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.handoffs) != 1 {
+		t.Errorf("handoffs = %v, want brew run once", c.handoffs)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// An unreadable OSSPREY_ON_TOO_LARGE is read only at the gate: `brew list`
+// still runs, while a checked command is refused with the policy's error
+// before brew runs.
+func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
+	bad := func() (scan.TooLargePolicy, error) {
+		return "", errors.New("OSSPREY_ON_TOO_LARGE: unknown policy")
+	}
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	if err := Run(context.Background(), Options{Args: []string{"list"}, OnTooLarge: bad}); err != nil {
+		t.Fatalf("brew list: err = %v, want forwarded", err)
+	}
+	if len(c.checks) != 0 || len(c.execs)+len(c.handoffs) != 1 {
+		t.Fatalf("brew list not forwarded untouched: checks=%d execs=%v handoffs=%v", len(c.checks), c.execs, c.handoffs)
+	}
+
+	c = stub(t, false)
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: bad})
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") {
+		t.Fatalf("gated command: err = %v, want the policy error", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Fatalf("brew ran despite an unreadable policy: execs=%v handoffs=%v", c.execs, c.handoffs)
+	}
+}

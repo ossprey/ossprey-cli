@@ -19,7 +19,16 @@ const (
 	// MonitorIDEnv carries a monitor's ingest token, which lets a machine submit
 	// with no login and no API key. Set by `ossprey shim install --monitor`.
 	MonitorIDEnv = "OSSPREY_MONITOR_ID"
+
+	// OnTooLargeEnv says what to do with a package the platform reports as too
+	// large to verify: block (the default), warn or allow. The forwarders parse
+	// no flags, so this is their only setting; scan, check and init take
+	// --on-too-large over it.
+	OnTooLargeEnv = "OSSPREY_ON_TOO_LARGE"
 )
+
+// OnTooLarge returns OSSPREY_ON_TOO_LARGE as set, for scan.ParseTooLargePolicy.
+func OnTooLarge() string { return os.Getenv(OnTooLargeEnv) }
 
 func SkipCI() bool { return boolEnv(SkipCIEnv) }
 

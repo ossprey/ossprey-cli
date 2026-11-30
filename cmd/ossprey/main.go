@@ -165,6 +165,7 @@ func newScanCmd() *cobra.Command {
 		dryRunSafe      bool
 		dryRunMalicious bool
 		failOn          string
+		onTooLarge      string
 		apiURL          string
 		apiKey          string
 		noVersionLookup bool
@@ -245,6 +246,14 @@ func newScanCmd() *cobra.Command {
 			override, err := parseFloorOverride(failOn)
 			if err != nil {
 				return err
+			}
+			// A passive scan reaches no verdict, so an environment setting is
+			// not read there; a typed flag is still checked.
+			tooLargePolicy := scan.TooLargeBlock
+			if !passiveMode || onTooLarge != "" {
+				if tooLargePolicy, err = resolveTooLargePolicy(onTooLarge); err != nil {
+					return err
+				}
 			}
 			maxDepth, err := scanDepth(depth, cmd.Flags().Changed("depth"))
 			if err != nil {
@@ -345,12 +354,18 @@ func newScanCmd() *cobra.Command {
 			// one CI most needs the report for.
 			flushWarnings(cmd.Context())
 
-			if err := writeReport(reportPath, scan.NewReport(sbom, floor)); err != nil {
+			if err := writeReport(reportPath, scan.NewReport(sbom, floor, tooLargePolicy)); err != nil {
 				return err
 			}
 
-			if reportMalware(sbom, floor) {
+			// Both are printed before either exits; malware's exit 1 wins.
+			hasMalware := reportMalware(sbom, floor)
+			tooLarge := reportTooLarge(sbom, tooLargePolicy, verbose || env.Verbose())
+			if hasMalware {
 				os.Exit(1)
+			}
+			if tooLarge != nil {
+				return tooLarge
 			}
 
 			fmt.Println(noMalwareLine(sbom))
@@ -363,6 +378,7 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "list every warned package and manifest, and the full output of any resolver that failed (or OSSPREY_VERBOSE=1)")
 	cmd.Flags().BoolVar(&local, "local", false, "dump SBOM JSON to stdout and exit (no API submission, no verdict)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first component")
 	cmd.Flags().BoolVar(&noVersionLookup, "no-version-lookup", false, "don't query the registry to resolve unpinned dependencies; leave them versionless")
@@ -402,6 +418,7 @@ func newCheckCmd() *cobra.Command {
 		dryRunSafe      bool
 		dryRunMalicious bool
 		failOn          string
+		onTooLarge      string
 	)
 
 	cmd := &cobra.Command{
@@ -414,6 +431,10 @@ func newCheckCmd() *cobra.Command {
 			}
 
 			override, err := parseFloorOverride(failOn)
+			if err != nil {
+				return err
+			}
+			tooLargePolicy, err := resolveTooLargePolicy(onTooLarge)
 			if err != nil {
 				return err
 			}
@@ -490,12 +511,18 @@ func newCheckCmd() *cobra.Command {
 
 			floor := resolveFloor(sbom.FailingSeverityFloor, override)
 
-			if err := writeReport(reportPath, scan.NewReport(sbom, floor)); err != nil {
+			if err := writeReport(reportPath, scan.NewReport(sbom, floor, tooLargePolicy)); err != nil {
 				return err
 			}
 
-			if reportMalware(sbom, floor) {
+			// Both are printed before either exits; malware's exit 1 wins.
+			hasMalware := reportMalware(sbom, floor)
+			tooLarge := reportTooLarge(sbom, tooLargePolicy, env.Verbose())
+			if hasMalware {
 				os.Exit(1)
+			}
+			if tooLarge != nil {
+				return tooLarge
 			}
 
 			fmt.Println(noMalwareLine(sbom))
@@ -508,6 +535,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first package")
 	// Same reason as scan: malicious wins the switch, so the pair is a silently
@@ -539,15 +567,17 @@ func newForwardCmd(bin string) *cobra.Command {
 			if monitor != "" && !monitorpkg.ValidToken(monitor) {
 				return invalidMonitorErr(monitor)
 			}
+			passive := env.Passive() || monitor != ""
 			err := forward.Run(cmd.Context(), forward.Options{
-				Bin:       bin,
-				Args:      args,
-				APIURL:    apiURL,
-				APIKey:    os.Getenv("OSSPREY_API_KEY"),
-				SkipCI:    env.SkipCI(),
-				Passive:   env.Passive() || monitor != "",
-				MonitorID: monitor,
-				Trust:     loadTrust(os.Stderr),
+				Bin:        bin,
+				Args:       args,
+				APIURL:     apiURL,
+				APIKey:     os.Getenv("OSSPREY_API_KEY"),
+				SkipCI:     env.SkipCI(),
+				Passive:    env.Passive() || monitor != "",
+				MonitorID:  monitor,
+				Trust:      loadTrust(os.Stderr),
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
@@ -571,13 +601,15 @@ func newGitCmd() *cobra.Command {
 			if monitor != "" && !monitorpkg.ValidToken(monitor) {
 				return invalidMonitorErr(monitor)
 			}
+			passive := env.Passive() || monitor != ""
 			err := gitscan.Run(cmd.Context(), gitscan.Options{
-				Args:      args,
-				APIURL:    apiURL,
-				APIKey:    os.Getenv("OSSPREY_API_KEY"),
-				SkipCI:    env.SkipCI(),
-				Passive:   env.Passive() || monitor != "",
-				MonitorID: monitor,
+				Args:       args,
+				APIURL:     apiURL,
+				APIKey:     os.Getenv("OSSPREY_API_KEY"),
+				SkipCI:     env.SkipCI(),
+				Passive:    env.Passive() || monitor != "",
+				MonitorID:  monitor,
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
@@ -600,27 +632,32 @@ func newBrewCmd() *cobra.Command {
 			if monitor != "" && !monitorpkg.ValidToken(monitor) {
 				return invalidMonitorErr(monitor)
 			}
+			passive := env.Passive() || monitor != ""
 			err := brewscan.Run(cmd.Context(), brewscan.Options{
-				Args:      args,
-				APIURL:    apiURL,
-				APIKey:    os.Getenv("OSSPREY_API_KEY"),
-				SkipCI:    env.SkipCI(),
-				Passive:   env.Passive() || monitor != "",
-				MonitorID: monitor,
+				Args:       args,
+				APIURL:     apiURL,
+				APIKey:     os.Getenv("OSSPREY_API_KEY"),
+				SkipCI:     env.SkipCI(),
+				Passive:    env.Passive() || monitor != "",
+				MonitorID:  monitor,
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
 	}
 }
 
-// forwardResult maps a wrapper's error to its exit: 1 on malware, the real
-// tool's own code when it failed.
+// forwardResult maps a wrapper's error to its exit: 1 on malware, 2 on a
+// package too large to verify, the real tool's own code when it failed.
 func forwardResult(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, forward.ErrBlocked):
 		os.Exit(1)
+	case errors.Is(err, forward.ErrTooLarge):
+		// Not 1: that is malware alone. The refusal is already printed.
+		os.Exit(2)
 	default:
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -638,7 +675,7 @@ func forwardResult(err error) error {
 // components in an ecosystem the platform does not scan, and a bare "No malware
 // found" would imply those were checked too.
 func noMalwareLine(sbom *ossbom.SBOM) string {
-	unscanned := sbom.Unscanned()
+	unscanned := sbom.Unverified()
 	if unscanned <= 0 {
 		return "No malware found"
 	}
@@ -679,6 +716,83 @@ func reportMalware(sbom *ossbom.SBOM, floor severity.Level) bool {
 		fmt.Fprintln(verdictOut, "Note: "+msg)
 	}
 	return hasMalware
+}
+
+// errTooLarge fails a run in which the platform could not verify a package
+// because it is over the size limit. An error, so exit 2 and not 1: exit 1
+// means malware and nothing else, and this is "could not verify", the same
+// class as a scan that errored. It is never exit 0, because an attacker can
+// pad a package past the limit, so passing it would be an evasion.
+type errTooLarge struct{ n int }
+
+func (e errTooLarge) Error() string {
+	if e.n == 1 {
+		return "1 package is too large for Ossprey to verify; failing closed"
+	}
+	return fmt.Sprintf("%d packages are too large for Ossprey to verify; failing closed", e.n)
+}
+
+// reportTooLarge prints the packages too large to verify, worded for the
+// policy, and returns errTooLarge under block, nil otherwise. Printed beside a
+// malware verdict too, so the user sees everything that was not verified;
+// the caller decides the exit, and malware's exit 1 wins. Under allow the
+// packages are named only when verbose.
+func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool) error {
+	lines := scan.TooLargeReports(sbom)
+	if len(lines) == 0 {
+		return nil
+	}
+	profile := ansi.Detect(verdictOut)
+	for _, msg := range lines {
+		switch policy {
+		case scan.TooLargeWarn:
+			fmt.Fprintln(verdictOut, "Warning: "+msg)
+		case scan.TooLargeAllow:
+			// Treated as unchecked, like an unsupported package: the clean line
+			// leaves it out of its count and, unless verbose, says nothing more.
+			if verbose {
+				fmt.Fprintln(verdictOut, "Note: "+msg+" (size policy: "+env.OnTooLargeEnv+"=allow)")
+			}
+		default:
+			fmt.Fprintln(verdictOut, profile.Red("Error: WARNING: "+msg))
+		}
+	}
+	if policy == scan.TooLargeWarn || policy == scan.TooLargeAllow {
+		return nil
+	}
+	return errTooLarge{n: len(lines)}
+}
+
+// resolveTooLargePolicy reads --on-too-large, else OSSPREY_ON_TOO_LARGE, else
+// block. An unreadable value is an error naming where it came from, never a
+// quiet fallback to allow.
+func resolveTooLargePolicy(flag string) (scan.TooLargePolicy, error) {
+	if flag != "" {
+		p, err := scan.ParseTooLargePolicy(flag)
+		if err != nil {
+			return "", fmt.Errorf("--on-too-large: %w", err)
+		}
+		return p, nil
+	}
+	p, err := scan.ParseTooLargePolicy(env.OnTooLarge())
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", env.OnTooLargeEnv, err)
+	}
+	return p, nil
+}
+
+// wrapperTooLargePolicy is resolveTooLargePolicy for the forwarders, git and
+// brew, which parse no flags. They call it only at the gate, so a typo refuses
+// a gated install and never a command forwarded untouched (`npm run build`,
+// `git status`, `brew list`). Not read at all in passive mode or with skip-ci,
+// where nothing is gated.
+func wrapperTooLargePolicy(passive bool) forward.TooLargePolicyFunc {
+	return func() (scan.TooLargePolicy, error) {
+		if passive || env.SkipCI() {
+			return scan.TooLargeBlock, nil
+		}
+		return resolveTooLargePolicy("")
+	}
 }
 
 // parseFloorOverride reads the per-run floor from --fail-on, or Unknown when this

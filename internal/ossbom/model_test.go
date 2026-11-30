@@ -75,3 +75,38 @@ func TestAddComponent_DedupeMergeStaysNonNil(t *testing.T) {
 		t.Errorf("nil collection after merge: %+v", c)
 	}
 }
+
+// TOO_LARGE is a failure to verify, not a skip: counting it as unscanned would
+// let it read as an unchecked package the forwarder lets through.
+func TestTooLargeIsNotUnscanned(t *testing.T) {
+	s := New(Environment{})
+	s.AddComponent(Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+	s.AddComponent(Component{Name: "serde", Version: "1.0.200", Type: "cargo"})
+	s.Findings = []Finding{
+		{Purl: "pkg:npm/huge@1.0.0", Type: FindingTooLarge},
+		{Purl: "pkg:npm/huge@1.0.0", Type: FindingTooLarge},
+		{Purl: "pkg:cargo/serde@1.0.200", Type: "UNSUPPORTED"},
+	}
+	if got := s.Unscanned(); got != 1 {
+		t.Errorf("Unscanned = %d, want 1 (UNSUPPORTED only)", got)
+	}
+	got := s.TooLarge()
+	if len(got) != 1 || got[0].Purl != "pkg:npm/huge@1.0.0" {
+		t.Errorf("TooLarge = %+v, want the one huge purl", got)
+	}
+}
+
+// One component carrying a skip finding and a TOO_LARGE finding is still one
+// unverified package.
+func TestUnverifiedCountsEachComponentOnce(t *testing.T) {
+	s := New(Environment{})
+	s.AddComponent(Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+	s.AddComponent(Component{Name: "fine", Version: "1.0.0", Type: "npm"})
+	s.Findings = []Finding{
+		{Purl: "pkg:npm/huge@1.0.0", Type: "UNSUPPORTED"},
+		{Purl: "pkg:npm/huge@1.0.0", Type: FindingTooLarge},
+	}
+	if got := s.Unverified(); got != 1 {
+		t.Errorf("Unverified = %d, want 1", got)
+	}
+}

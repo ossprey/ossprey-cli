@@ -54,6 +54,71 @@ var (
 // already printed the report).
 var ErrBlocked = errors.New("install blocked: malware detected")
 
+// ErrTooLarge is returned when no malware was found but a package was too
+// large for the platform to verify (ossbom.FindingTooLarge), and the command
+// was refused. Fail closed: padding a package past the size limit is an
+// evasion an attacker controls. Kept apart from ErrBlocked so callers can exit
+// 2 ("could not verify") and keep exit 1 for malware alone. Like ErrBlocked,
+// the report is already printed.
+var ErrTooLarge = errors.New("blocked: package too large to verify")
+
+// TooLargeLines prints one line per package too large to verify, worded for
+// the policy: an error under block, a warning under warn (printed even when
+// quiet, since the user asked to be told), and only under OSSPREY_VERBOSE for
+// allow, which treats the package as unchecked. It returns how many there
+// were. The malware branches call it too, so a too-large package is named
+// beside a malware block rather than hidden by it.
+func TooLargeLines(w io.Writer, sbom *ossbom.SBOM, policy scan.TooLargePolicy) int {
+	lines := scan.TooLargeReports(sbom)
+	profile := ansi.Detect(w)
+	for _, msg := range lines {
+		switch policy {
+		case scan.TooLargeWarn:
+			fmt.Fprintln(w, "ossprey: warning: "+msg+" (size policy: "+env.OnTooLargeEnv+"=warn)")
+		case scan.TooLargeAllow:
+			if env.Verbose() {
+				fmt.Fprintln(w, "ossprey: "+msg+" (size policy: "+env.OnTooLargeEnv+"=allow)")
+			}
+		default:
+			fmt.Fprintln(w, profile.Red("Error: WARNING: "+msg))
+		}
+	}
+	return len(lines)
+}
+
+// ReportTooLarge prints the packages too large to verify and, under the block
+// policy, the refusal naming cmd; it reports whether cmd must be refused.
+// Shared by every wrapper that gates a command on a verdict, so the wording
+// cannot drift between them. Not the malware banner: nothing was found, the
+// package simply could not be checked. Whether a package is too large is the
+// platform's call (a TOO_LARGE finding); what to do about it is the user's.
+func ReportTooLarge(w io.Writer, sbom *ossbom.SBOM, cmd string, policy scan.TooLargePolicy) bool {
+	n := TooLargeLines(w, sbom, policy)
+	if n == 0 || policy == scan.TooLargeWarn || policy == scan.TooLargeAllow {
+		return false
+	}
+	what := "a package too large to verify"
+	if n > 1 {
+		what = "packages too large to verify"
+	}
+	fmt.Fprintf(w, "ossprey: blocked `%s`: %s was not installed\n", cmd, what)
+	return true
+}
+
+// TooLargePolicyFunc resolves the response to a package too large to verify
+// (OSSPREY_ON_TOO_LARGE). A wrapper calls it only once a command is gated on a
+// verdict, so an unreadable value refuses a gated install and never a command
+// the wrapper forwards untouched (`npm run build`, `git status`). nil is block.
+type TooLargePolicyFunc func() (scan.TooLargePolicy, error)
+
+// Resolve returns the policy, block when f is nil.
+func (f TooLargePolicyFunc) Resolve() (scan.TooLargePolicy, error) {
+	if f == nil {
+		return scan.TooLargeBlock, nil
+	}
+	return f()
+}
+
 var errOut io.Writer = os.Stderr
 
 // progressOut is where the "still working" indicator is drawn. Kept apart from
@@ -437,6 +502,9 @@ type Options struct {
 	// recorded for each package (uv records none). Project scans apply all
 	// of it, from the lockfile.
 	Trust trust.Policy
+	// OnTooLarge resolves the response to a package the platform reports as
+	// too large to verify, at the gate only. nil is block.
+	OnTooLarge TooLargePolicyFunc
 }
 
 // Run executes the forwarder flow:
@@ -732,7 +800,8 @@ func resolveSpecs(ctx context.Context, resolve func(context.Context, string, str
 	return resolved
 }
 
-// reportAndForward blocks (ErrBlocked) if sbom carries malware, else execs the
+// reportAndForward blocks (ErrBlocked) if sbom carries malware, refuses
+// (ErrTooLarge) a package too large to verify, else execs the
 // real manager with the original args. coverage, when set, says what the
 // verdict covered ("1 requested + 64 dependencies").
 func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbom.SBOM, coverage string) error {
@@ -740,6 +809,11 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 	// verdict is the last thing on screen rather than the first thing scrolled
 	// past (OSS-2001).
 	flushWarnings(ctx)
+
+	tooLarge, err := opts.OnTooLarge.Resolve()
+	if err != nil {
+		return err
+	}
 
 	// The forwarders parse no flags of their own (DisableFlagParsing), so there
 	// is nowhere to override the floor for one install; the account's setting
@@ -756,8 +830,16 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
+		TooLargeLines(errOut, sbom, tooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `%s %s`\n", m.Bin, strings.Join(opts.Args, " "))
 		return ErrBlocked
+	}
+	// Ahead of every clean or unchecked outcome below: under the default block
+	// policy a package too large to verify is refused, never forwarded as clean
+	// or as "unchecked". Under warn or allow it falls through, and CleanVerdict
+	// leaves it out of the count.
+	if ReportTooLarge(errOut, sbom, strings.TrimSpace(m.Bin+" "+strings.Join(opts.Args, " ")), tooLarge) {
+		return ErrTooLarge
 	}
 	// Both messages sit after the malware check, never in front of it: gating the
 	// block on a component count would forward an SBOM that carried a verdict but
@@ -795,8 +877,10 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 // the failing floor it says so: quiet mode hides that finding's note, and a
 // bare "no malware found" would deny a finding the scan made.
 func CleanVerdict(sbom *ossbom.SBOM, informational int, coverage string) (string, bool) {
+	// Unverified, not Unscanned: a too-large package the policy let through
+	// was not checked, so the line must not count it.
 	n := len(sbom.Components)
-	scanned := n - sbom.Unscanned()
+	scanned := n - sbom.Unverified()
 	if n == 0 || scanned <= 0 {
 		return "", false
 	}

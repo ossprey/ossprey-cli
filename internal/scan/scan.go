@@ -194,6 +194,54 @@ func MalwareReports(sbom *ossbom.SBOM, floor severity.Level) (MalwareSummary, bo
 	return summary, len(summary.Failing) > 0
 }
 
+// TooLargePolicy is the user's response to a package the platform reports as
+// too large to verify. The platform alone decides what is too large (a
+// TOO_LARGE finding); the CLI never measures a package itself.
+type TooLargePolicy string
+
+const (
+	// TooLargeBlock fails the run or refuses the install. The default, because
+	// padding a package past the size limit is an attack.
+	TooLargeBlock TooLargePolicy = "block"
+	// TooLargeWarn prints each package as a warning and fails nothing.
+	TooLargeWarn TooLargePolicy = "warn"
+	// TooLargeAllow treats the package as unchecked, like an unsupported one.
+	TooLargeAllow TooLargePolicy = "allow"
+)
+
+// ParseTooLargePolicy reads a policy; empty is TooLargeBlock. Anything else is
+// an error, never a quiet fallback: a typo must not turn the gate off.
+func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
+	switch p := TooLargePolicy(strings.ToLower(strings.TrimSpace(s))); p {
+	case "":
+		return TooLargeBlock, nil
+	case TooLargeBlock, TooLargeWarn, TooLargeAllow:
+		return p, nil
+	}
+	return "", fmt.Errorf("%q is not a too-large policy (want block, warn or allow)", s)
+}
+
+// TooLargeReports renders one line per package the platform could not verify
+// because it is over the analysis size limit (ossbom.FindingTooLarge). Every
+// gate that reads a verdict fails closed on a non-empty result: an attacker
+// can pad a package past the limit, so "too large" must never pass as clean.
+func TooLargeReports(sbom *ossbom.SBOM) []string {
+	var lines []string
+	for _, f := range sbom.TooLarge() {
+		eco, name, version := parsePurl(f.Purl)
+		eco, name, version = apitext.OneLine(eco), apitext.OneLine(name), apitext.OneLine(version)
+		id := name
+		if version != "" {
+			id += ":" + version
+		}
+		if eco != "" {
+			id += " (" + eco + ")"
+		}
+		lines = append(lines, fmt.Sprintf("%s is too large for Ossprey to verify and was not checked for malware", id))
+	}
+	return lines
+}
+
 // parsePurl splits a PURL like "pkg:pypi/foo@1.2.3" into its ecosystem, name
 // and version. Any part the string doesn't carry comes back empty.
 //

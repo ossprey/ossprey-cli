@@ -55,6 +55,9 @@ type Options struct {
 	SkipCI    bool
 	Passive   bool
 	MonitorID string
+	// OnTooLarge resolves the response to a TOO_LARGE finding
+	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is block.
+	OnTooLarge forward.TooLargePolicyFunc
 }
 
 // Repo names one GitHub repository at a ref.
@@ -95,7 +98,8 @@ func progressTo() io.Writer {
 
 // Run checks the repository a clone/pull fetches, then execs the real git.
 // Everything else (and any repo that is not public on GitHub) passes through.
-// Returns forward.ErrBlocked on malware or *exec.ExitError from git.
+// Returns forward.ErrBlocked on malware, forward.ErrTooLarge when the repo was
+// too large to verify, or *exec.ExitError from git.
 func Run(ctx context.Context, opts Options) error {
 	forwardTo := func() error {
 		flushWarnings(ctx)
@@ -152,9 +156,14 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 // report blocks git (forward.ErrBlocked) with the full malware report if sbom
-// carries a failing finding, else execs the real git.
+// carries a failing finding, refuses it (forward.ErrTooLarge) when the repo was
+// too large to verify, else execs the real git.
 func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) error {
 	flushWarnings(ctx)
+	tooLarge, err := opts.OnTooLarge.Resolve()
+	if err != nil {
+		return err
+	}
 	summary, hasMalware := scan.MalwareReports(sbom, severity.FailingFloor)
 	if env.Verbose() {
 		for _, msg := range summary.Informational {
@@ -167,10 +176,16 @@ func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) err
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
+		forward.TooLargeLines(errOut, sbom, tooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `git %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
 	}
-	if len(sbom.Components) > 0 && sbom.Unscanned() >= len(sbom.Components) {
+	// A verdict the platform reached, so it fails closed even though git's
+	// lookup errors fail open: a repo padded past the size limit is an evasion.
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("git "+strings.Join(opts.Args, " ")), tooLarge) {
+		return forward.ErrTooLarge
+	}
+	if len(sbom.Components) > 0 && sbom.Unverified() >= len(sbom.Components) {
 		// Submitted, but the platform did not check it (not found, unsupported,
 		// lookup only): claiming clean would be false.
 		note("ossprey: the platform did not check %s; forwarding unchecked\n", repo)

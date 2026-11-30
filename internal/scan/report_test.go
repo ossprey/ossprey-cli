@@ -16,7 +16,7 @@ func TestNewReportClean(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "proj", Path: "/tmp/proj"})
 	s.AddComponent(ossbom.Component{Name: "requests", Version: "2.31.0", Type: "pypi"})
 
-	r := NewReport(s, severity.FailingFloor)
+	r := NewReport(s, severity.FailingFloor, TooLargeBlock)
 	if r.Verdict != VerdictClean {
 		t.Errorf("verdict: got %q, want %q", r.Verdict, VerdictClean)
 	}
@@ -41,7 +41,7 @@ func TestNewReportMalware(t *testing.T) {
 	s.AddVulnerability(ossbom.NewMalwareVulnerability(
 		"OSSPREY-1", "pkg:npm/@scope/pkg@1.2.3", "steals tokens"))
 
-	r := NewReport(s, severity.FailingFloor)
+	r := NewReport(s, severity.FailingFloor, TooLargeBlock)
 	if r.Verdict != VerdictMalware {
 		t.Fatalf("verdict: got %q, want %q", r.Verdict, VerdictMalware)
 	}
@@ -89,7 +89,7 @@ func TestWriteReportRoundTrip(t *testing.T) {
 	// A nested path exercises the parent-directory creation the action relies
 	// on when it points --report at a fresh temp dir.
 	path := filepath.Join(t.TempDir(), "nested", "report.json")
-	if err := WriteReport(path, NewReport(s, severity.FailingFloor)); err != nil {
+	if err := WriteReport(path, NewReport(s, severity.FailingFloor, TooLargeBlock)); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
 
@@ -120,7 +120,7 @@ func TestNewReportInformationalVerdict(t *testing.T) {
 
 	// Low, not the default: the default floor is Info, where nothing is below
 	// it and there is no informational verdict to reach.
-	r := NewReport(s, severity.Low)
+	r := NewReport(s, severity.Low, TooLargeBlock)
 	if r.Verdict != VerdictInformational {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictInformational)
 	}
@@ -144,7 +144,7 @@ func TestNewReportSplitsMixedFindings(t *testing.T) {
 	s.AddVulnerability(ossbom.Vulnerability{ID: "Z", Purl: "pkg:npm/removed@0.0.1-security", Severity: "Info"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "X", Purl: "pkg:pypi/evil@1.0.0", Severity: "Critical"})
 
-	r := NewReport(s, severity.Low)
+	r := NewReport(s, severity.Low, TooLargeBlock)
 	if r.Verdict != VerdictMalware {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictMalware)
 	}
@@ -161,7 +161,7 @@ func TestNewReportOmitsEmptyInformational(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "X", Purl: "pkg:pypi/evil@1.0.0", Severity: "Critical"})
 
-	raw, err := json.Marshal(NewReport(s, severity.FailingFloor))
+	raw, err := json.Marshal(NewReport(s, severity.FailingFloor, TooLargeBlock))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestNewReportMalwareWinsOverInformational(t *testing.T) {
 	s.AddVulnerability(ossbom.Vulnerability{ID: "Z", Purl: "pkg:npm/removed@0.0.1-security", Severity: "Info"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "X", Purl: "pkg:pypi/evil@1.0.0", Severity: "Critical"})
 
-	if r := NewReport(s, severity.FailingFloor); r.Verdict != VerdictMalware {
+	if r := NewReport(s, severity.FailingFloor, TooLargeBlock); r.Verdict != VerdictMalware {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictMalware)
 	}
 }
@@ -187,7 +187,7 @@ func TestNewReportUngradedFindingIsMalware(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "X", Purl: "pkg:pypi/evil@1.0.0"})
 
-	if r := NewReport(s, severity.FailingFloor); r.Verdict != VerdictMalware {
+	if r := NewReport(s, severity.FailingFloor, TooLargeBlock); r.Verdict != VerdictMalware {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictMalware)
 	}
 }
@@ -210,7 +210,7 @@ func TestNewReportAtInfoFloorTreatsInfoAsFailing(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "Z", Purl: "pkg:npm/removed@0.0.1-security", Severity: "Info"})
 
-	r := NewReport(s, severity.Info)
+	r := NewReport(s, severity.Info, TooLargeBlock)
 	if r.Verdict != VerdictMalware {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictMalware)
 	}
@@ -225,7 +225,7 @@ func TestNewReportAtInfoFloorTreatsInfoAsFailing(t *testing.T) {
 // Lowering the floor must not change a clean scan into anything else.
 func TestNewReportAtInfoFloorLeavesACleanScanClean(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
-	if r := NewReport(s, severity.Info); r.Verdict != VerdictClean {
+	if r := NewReport(s, severity.Info, TooLargeBlock); r.Verdict != VerdictClean {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictClean)
 	}
 }
@@ -233,7 +233,7 @@ func TestNewReportAtInfoFloorLeavesACleanScanClean(t *testing.T) {
 // The named Verdict type must still marshal to the same JSON string values.
 func TestVerdictMarshalsAsAPlainString(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
-	raw, err := json.Marshal(NewReport(s, severity.FailingFloor))
+	raw, err := json.Marshal(NewReport(s, severity.FailingFloor, TooLargeBlock))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestNewReportAtARaisedFloorReportsWithoutFailing(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "Z", Purl: "pkg:npm/mid@1.0.0", Severity: "Medium"})
 
-	r := NewReport(s, severity.High)
+	r := NewReport(s, severity.High, TooLargeBlock)
 	if r.Verdict != VerdictInformational {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictInformational)
 	}
@@ -266,7 +266,7 @@ func TestNewReportAtARaisedFloorStillFailsAnUngradedFinding(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{Project: "p"})
 	s.AddVulnerability(ossbom.Vulnerability{ID: "Z", Purl: "pkg:npm/mystery@1.0.0"})
 
-	if r := NewReport(s, severity.Critical); r.Verdict != VerdictMalware {
+	if r := NewReport(s, severity.Critical, TooLargeBlock); r.Verdict != VerdictMalware {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictMalware)
 	}
 }
@@ -298,7 +298,7 @@ func TestNewReportCountsUnscanned(t *testing.T) {
 		{Purl: "pkg:cargo/rand@0.8.5", Type: "UNSUPPORTED"},
 	}
 
-	r := NewReport(s, severity.FailingFloor)
+	r := NewReport(s, severity.FailingFloor, TooLargeBlock)
 	// The verdict does not change: nothing malicious was found in what was
 	// scanned. The counts are what tell a consumer the coverage.
 	if r.Verdict != VerdictClean {
@@ -314,7 +314,7 @@ func TestReportOmitsUnscannedWhenFullyCovered(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{})
 	s.AddComponent(ossbom.Component{Name: "left-pad", Version: "1.3.0", Type: "npm"})
 
-	blob, err := json.Marshal(NewReport(s, severity.FailingFloor))
+	blob, err := json.Marshal(NewReport(s, severity.FailingFloor, TooLargeBlock))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

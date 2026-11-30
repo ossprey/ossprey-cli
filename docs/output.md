@@ -14,6 +14,17 @@ forwarders and shims print the same box to stderr before their
 otherwise they print nothing unless a platform error occurs (see
 [forwarder output](forwarder.md#shell-aliases--drop-the-ossprey-prefix-in-your-terminal)).
 
+A package too large for the platform to verify fails the run instead of
+passing: one `Error: WARNING: <pkg>:<ver> (<ecosystem>) is too large for Ossprey
+to verify and was not checked for malware` line each, then exit `2` (see
+[exit codes](cli-reference.md#exit-codes-and-severity)). The forwarders refuse
+the install and name it in an `ossprey: blocked ...: a package too large to
+verify was not installed` line. It never gets the malware box, and the clean
+line never counts it as checked. That is the default `block` policy;
+`--on-too-large` or `OSSPREY_ON_TOO_LARGE` can make it `warn` (a `Warning:`
+line, no failure) or `allow` (treated as unchecked), see
+[too large to verify](cli-reference.md#packages-too-large-to-verify).
+
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │                                                                      │
@@ -136,18 +147,29 @@ ossprey scan . --report report.json
 |-----------|-----------|---------|
 | `clean`   | 0         | Scanned, nothing flagged. Check `unscanned` for how much was covered. |
 | `malware` | 1         | `findings` lists every flagged package. |
+| `too_large` | 2       | No malware was flagged, but `too_large` lists packages over the platform's size limit, which could not be checked. **Not clean**: the run fails, because a package can be padded past the limit on purpose. |
+| `unverified` | 0      | The same as `too_large`, under the `warn` or `allow` policy: nothing failed, but `too_large` lists packages nobody checked. **Not clean.** |
 | `skipped` | 0         | **Nothing was checked**: either your quota was exhausted or the SBOM held nothing this platform scans. `skipped.message` and `skipped.reset_at` say why and until when, and when Rust crates are not included in your plan, the message says Rust (crates.io) scanning is available on Teams and Enterprise plans. Do not read this as "clean". |
 
 `unscanned` is how many of `components` the platform did not check: packages in
 an ecosystem it does not scan, packages it only matched against known
 advisories, and packages the registry did not have. It is
-omitted when zero, so on a `clean` or `malware` verdict its absence means full
-coverage. On a `skipped` verdict nothing was checked at all, so read the verdict
+omitted when zero. On a `clean` verdict its absence means full coverage; on a
+`malware` verdict it does only when `too_large` is absent too, since a package
+too large to verify is not counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
 rather than this field.
 
 A `clean` verdict with a non-zero `unscanned` means nothing was flagged in the
 part that was scanned, and the summary line says so: `No malware found in 410 of
 412 packages`.
+
+`too_large` lists every package the platform would not download or unpack
+because it is over the size limit, each with `purl`, `ecosystem`, `name`,
+`version` and `type` (`TOO_LARGE`). It is filled under every policy and omitted
+when empty. Malware wins the verdict when both are present, so on a `malware`
+verdict check `too_large` too.
+These packages are not counted in `unscanned`: an unscanned package is one the
+platform does not cover, while a too-large one is a failure to verify.
 
 `findings` is always present, empty on a clean scan, so
 `jq '.findings | length'` works either way. The file is written before the

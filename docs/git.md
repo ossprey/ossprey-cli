@@ -2,7 +2,8 @@
 
 `ossprey git` checks a **public GitHub repository itself** (its code, not its
 dependencies) before `git clone` or `git pull` fetches it. Malware blocks the
-command; anything else runs the real git.
+command, and so does a repo too large to verify under the default `block`
+policy; anything else runs the real git.
 
 ```sh
 ossprey git clone https://github.com/pallets/click
@@ -39,6 +40,10 @@ with `ossprey shim uninstall --managers git`.
 ## Failure posture
 
 - **Malware → blocked**, exit 1, git never runs.
+- **Too large to verify → blocked**, exit 2, git never runs. A repo over the
+  platform's size limit fails closed, since padding past it is an evasion.
+  `OSSPREY_ON_TOO_LARGE=warn` runs it with a warning, `allow` treats it as
+  unchecked.
 - **Fails open** on a GitHub lookup error, rate limit (60 unauthenticated
   lookups/hour) or Ossprey API error: a warning, then git runs.
 - Watchdog/monitor shims submit passively after git runs and never block.
