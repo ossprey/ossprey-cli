@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -167,6 +168,10 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 		constraints: p.Tool.UV.ConstraintDependencies,
 		buildable:   buildable(&p),
 	}
+	if d.floor == "" && strings.TrimSpace(p.Project.RequiresPython) != "" {
+		// A range with no lower bound admits every Python uv can target, so the refresh starts at its lowest.
+		d.floor, d.unbounded = lowestUVPythons[0], true
+	}
 	hasProject := p.Project.Name != "" || len(p.Project.Dependencies) > 0 || len(p.Project.Dynamic) > 0
 	groups := pyprojectGroups(&p)
 	d.self, d.selfGroups = selfReference(p.Project.Name, groups)
@@ -189,10 +194,6 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 		return everything()
 	}
 	lockFloor := requiresPythonFloor(lock.RequiresPython)
-	if d.floor == "" && strings.TrimSpace(p.Project.RequiresPython) != "" {
-		// A range with no lower bound admits every Python uv can target, so the refresh starts at its lowest.
-		d.floor, d.unbounded = lowestUVPythons[0], true
-	}
 	if d.floor == "" {
 		d.floor = lockFloor
 	} else if lockFloor != "" && floorBelow(d.floor, lockFloor) {
@@ -390,6 +391,22 @@ func insideDir(dir, p string) bool {
 
 // lowestUVPythons are the oldest Pythons uv pip compile --python-version may accept, oldest first: uv 0.10.12 added 3.6, which 0.10.4 refuses.
 var lowestUVPythons = []string{"3.6", "3.7"}
+
+var uvRefusedPython = regexp.MustCompile(`Python <[0-9.]+ is not supported but ([0-9.]+) was requested`)
+
+// refusedPython reports whether uv's own output says it cannot target floor, which no other failure, or a path in the error, can mimic.
+func refusedPython(err error, floor string) bool {
+	var te *toolError
+	if !errors.As(err, &te) {
+		return false
+	}
+	for _, l := range te.detail {
+		if m := uvRefusedPython.FindStringSubmatch(l); m != nil && m[1] == floor {
+			return true
+		}
+	}
+	return false
+}
 
 var exclusiveLower = regexp.MustCompile(`>\s*(\d)`)
 

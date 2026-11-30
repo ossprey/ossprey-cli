@@ -394,6 +394,7 @@ dev = [{ name = "pytest" }`) + "\n",
 		},
 		{name: "project the lock does not hold", pyproject: project + "dependencies = [\"six\"]\n", lock: "version = 1\n", want: want{project: true}},
 		{name: "lock that does not parse", pyproject: project + "dependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true}},
+		{name: "lock that does not parse, for a range with no lower bound", pyproject: project + "requires-python = \"<3.11\"\ndependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true, floor: "3.6"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

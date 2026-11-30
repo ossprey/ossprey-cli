@@ -353,6 +353,7 @@ func TestUVLockDriftFloorFallsBackForAnOlderUV(t *testing.T) {
 	}{
 		{"uv that targets 3.6", "", []string{"--python-version 3.6"}},
 		{"uv that refuses 3.6", "3.6", []string{"--python-version 3.6", "--python-version 3.7"}},
+		{"another failure, in a directory whose name holds uv's words", "fail", []string{"--python-version 3.6"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -361,10 +362,14 @@ func TestUVLockDriftFloorFallsBackForAnOlderUV(t *testing.T) {
 			t.Setenv("OSSPREY_TEST_UV_REFUSE", tc.refuse)
 			writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
 				"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
+				"[ \"$OSSPREY_TEST_UV_REFUSE\" = fail ] && [ \"$1\" = pip ] && { echo 'error: No solution found when resolving dependencies' >&2; exit 1; }\n"+
 				"if [ -n \"$OSSPREY_TEST_UV_REFUSE\" ]; then case \"$*\" in *\"--python-version $OSSPREY_TEST_UV_REFUSE\"*) echo \"error: Invalid version request: Python <3.7 is not supported but $OSSPREY_TEST_UV_REFUSE was requested.\" >&2; exit 2;; esac; fi\n"+
 				"echo 'from-compile==1.0.0'\n")
 			t.Setenv("PATH", bin)
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "Python <3.7 is not supported but 3.6 was requested")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \"<3.11\"\ndependencies = [\"six\", \"enum34; python_version < '3.7'\"]\n")
 			writeFile(t, dir, "uv.lock", "version = 1\nrequires-python = \"<3.11\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n")
 			ctx := warn.NewContext(context.Background(), false)
@@ -391,6 +396,12 @@ func TestUVLockDriftFloorFallsBackForAnOlderUV(t *testing.T) {
 			resolved := false
 			for _, p := range pkgs {
 				resolved = resolved || p.Name == "from-compile"
+			}
+			if tc.refuse == "fail" {
+				if resolved || !strings.Contains(out, "could not be resolved") {
+					t.Errorf("an unrelated failure was not reported as one: %q", out)
+				}
+				return
 			}
 			if !resolved || strings.Contains(out, "uv.lock") {
 				t.Errorf("the fallback did not resolve cleanly: %q", out)

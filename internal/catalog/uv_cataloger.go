@@ -172,7 +172,7 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 		}
 		fresh, err := runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, pt.kind, pt.name, pins), loc)
 		// An older uv refuses the oldest Python a newer one targets, so the next oldest is tried.
-		for i := 1; err != nil && d.unbounded && i < len(lowestUVPythons) && strings.Contains(err.Error(), "is not supported"); i++ {
+		for i := 1; err != nil && d.unbounded && i < len(lowestUVPythons) && refusedPython(err, d.floor); i++ {
 			d.floor = lowestUVPythons[i]
 			fresh, err = runUV(ctx, c.uv, cache, dir, uvRefreshArgs(dir, d.floor, pt.kind, pt.name, pins), loc)
 		}
