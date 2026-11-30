@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/anchore/syft/syft/pkg"
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // uvProject is what a pyproject.toml declares that uv locks.
@@ -36,6 +37,13 @@ type uvProject struct {
 				Name string `toml:"name"`
 				URL  string `toml:"url"`
 			} `toml:"index"`
+			DependencyGroups map[string]struct {
+				RequiresPython string `toml:"requires-python"`
+			} `toml:"dependency-groups"`
+			Workspace *struct {
+				Members []string `toml:"members"`
+				Exclude []string `toml:"exclude"`
+			} `toml:"workspace"`
 		} `toml:"uv"`
 	} `toml:"tool"`
 }
@@ -64,8 +72,10 @@ type uvLock struct {
 	} `toml:"manifest"`
 	Package []struct {
 		Source struct {
-			Editable string `toml:"editable"`
-			Virtual  string `toml:"virtual"`
+			Editable  string `toml:"editable"`
+			Virtual   string `toml:"virtual"`
+			Directory string `toml:"directory"`
+			Path      string `toml:"path"`
 		} `toml:"source"`
 		Metadata struct {
 			RequiresDist []uvLockReq            `toml:"requires-dist"`
@@ -84,6 +94,8 @@ type uvDrift struct {
 	overrides   []string // tool.uv override-dependencies, for the refresh
 	constraints []string // tool.uv constraint-dependencies, for the refresh
 	self        string   // the project, with the extras its dependency groups ask for, when a group names it
+	buildable   string   // what the pyproject names that a refresh could build, so none runs
+	localDrift  []string // local dependencies outside the scan whose pyproject.toml the lock was not made from
 }
 
 func (d uvDrift) stale() bool { return d.project || len(d.extras) > 0 || len(d.groups) > 0 }
@@ -98,14 +110,43 @@ func (s reqSet) add(key string, marked bool) {
 	s[key] = marked
 }
 
+// addReq records every key of r.
+func (s reqSet) addReq(r uvLockReq, marked bool) {
+	for _, k := range lockReqKeys(r) {
+		s.add(k, marked)
+	}
+}
+
 // covers reports whether the lock holds key, and holds it unconditionally when the pyproject's entry has no marker.
 func (s reqSet) covers(key string, marked bool) bool {
 	lockMarked, ok := s[key]
 	return ok && (marked || !lockMarked)
 }
 
-// checkUVLock compares dir's pyproject.toml with the requirements its uv.lock records, as uv lock --check would, without running anything; all reports every part as changed.
-func checkUVLock(dir string, all bool) uvDrift {
+// missingReqs reports whether reqs, read in section, hold a requirement have lacks; presence compares names and sources only, for requirements uv adds markers to.
+func missingReqs(reqs []string, have reqSet, src uvSources, section string, presence bool) bool {
+	for _, r := range reqs {
+		keys, marked, anyOf, ok := pep508Key(r, src, section)
+		if !ok {
+			return true
+		}
+		if anyOf {
+			if !slices.ContainsFunc(keys, func(k string) bool { return have.covers(k, true) }) {
+				return true
+			}
+			continue
+		}
+		for _, k := range keys {
+			if !have.covers(k, marked || presence) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkUVLock compares dir's pyproject.toml with the requirements its uv.lock records, as uv lock --check would, without running anything; all reports every part as changed, and root bounds the local dependencies the scan reads itself.
+func checkUVLock(dir, root string, all bool) uvDrift {
 	var p uvProject
 	data, err := readTOML(filepath.Join(dir, "pyproject.toml"))
 	if err != nil {
@@ -114,13 +155,18 @@ func checkUVLock(dir string, all bool) uvDrift {
 	if _, err := decodeTOML(data, &p); err != nil {
 		return uvDrift{}
 	}
+	// uv reads a workspace member from its root's lock, so a lock left beside a member says nothing.
+	if !all && uvWorkspaceMember(dir) {
+		return uvDrift{}
+	}
 	depsDynamic := slices.Contains(p.Project.Dynamic, "dependencies")
 	extrasDynamic := slices.Contains(p.Project.Dynamic, "optional-dependencies")
 	d := uvDrift{
 		dynamic:     depsDynamic || extrasDynamic,
-		floor:       pythonConstraintFloor(p.Project.RequiresPython),
+		floor:       requiresPythonFloor(p.Project.RequiresPython),
 		overrides:   p.Tool.UV.OverrideDependencies,
 		constraints: p.Tool.UV.ConstraintDependencies,
+		buildable:   buildable(&p),
 	}
 	hasProject := p.Project.Name != "" || len(p.Project.Dependencies) > 0 || len(p.Project.Dynamic) > 0
 	groups := pyprojectGroups(&p)
@@ -142,7 +188,7 @@ func checkUVLock(dir string, all bool) uvDrift {
 	if _, err := toml.Decode(string(lockData), &lock); err != nil {
 		return everything()
 	}
-	lockFloor := pythonConstraintFloor(lock.RequiresPython)
+	lockFloor := requiresPythonFloor(lock.RequiresPython)
 	if d.floor == "" {
 		d.floor = lockFloor
 	} else if lockFloor != "" && floorBelow(d.floor, lockFloor) {
@@ -152,36 +198,33 @@ func checkUVLock(dir string, all bool) uvDrift {
 	if all {
 		return everything()
 	}
-	src := newUVSources(&p)
-	if !sameReqs(p.Tool.UV.OverrideDependencies, lock.Manifest.Overrides, src) || !sameReqs(p.Tool.UV.ConstraintDependencies, lock.Manifest.Constraints, src) {
+	d.localDrift = staleLocalDeps(dir, root, &lock)
+	src := newUVSources(&p, dir, dir)
+	// A dropped override lets back what it replaced; a dropped constraint only widens what the lock already satisfies.
+	if !sameReqs(p.Tool.UV.OverrideDependencies, lock.Manifest.Overrides, src) || droppedReq(p.Tool.UV.OverrideDependencies, lock.Manifest.Overrides, src) ||
+		!sameReqs(p.Tool.UV.ConstraintDependencies, lock.Manifest.Constraints, src) {
 		return everything()
 	}
 
 	lockedGroups := lock.Manifest.DependencyGroups
 	var dist map[string]reqSet
+	roots := 0
 	for _, l := range lock.Package {
-		if l.Source.Editable == "." || l.Source.Virtual == "." {
+		if l.Source.Editable == "." || l.Source.Virtual == "." || l.Source.Directory == "." {
+			roots++
 			dist, lockedGroups = bySection(l.Metadata.RequiresDist), l.Metadata.RequiresDev
-			break
 		}
 	}
-	if hasProject && dist == nil {
+	// Two packages at "." leave which one uv reads to uv, so neither can stand for the project.
+	if roots > 1 || hasProject && dist == nil {
 		return everything()
 	}
 
-	missing := func(reqs []string, have reqSet, section string) bool {
-		for _, r := range reqs {
-			k, marked, ok := pep508Key(r, src, section)
-			if !ok || !have.covers(k, marked) {
-				return true
-			}
-		}
-		return false
-	}
-	d.project = !depsDynamic && missing(p.Project.Dependencies, dist[""], "")
+	d.project = !depsDynamic && missingReqs(p.Project.Dependencies, dist[""], src, "", false)
 	if !extrasDynamic {
 		for e, reqs := range p.Project.OptionalDependencies {
-			if missing(reqs, dist["extra:"+canonicalPackageName(e)], "extra:"+canonicalPackageName(e)) {
+			section := "extra:" + canonicalPackageName(e)
+			if missingReqs(reqs, dist[section], src, section, false) {
 				d.extras = append(d.extras, e)
 			}
 		}
@@ -194,14 +237,158 @@ func checkUVLock(dir string, all bool) uvDrift {
 		}
 		byGroup[canonicalPackageName(g)] = s
 	}
+	groupPython := map[string]bool{}
+	for g, t := range p.Tool.UV.DependencyGroups {
+		groupPython[canonicalPackageName(g)] = t.RequiresPython != ""
+	}
 	for g, reqs := range groups {
-		if missing(reqs, byGroup[canonicalPackageName(g)], "group:"+canonicalPackageName(g)) {
+		section := "group:" + canonicalPackageName(g)
+		// A group's own requires-python reaches the lock as a marker uv writes on each of its requirements.
+		if missingReqs(reqs, byGroup[canonicalPackageName(g)], src, section, groupPython[canonicalPackageName(g)]) {
 			d.groups = append(d.groups, g)
 		}
 	}
 	slices.Sort(d.extras)
 	slices.Sort(d.groups)
 	return d
+}
+
+// buildable names what p declares that uv pip compile could build despite --no-build, an editable or workspace directory and whatever sources it reaches, or "" when nothing.
+func buildable(p *uvProject) string {
+	for _, n := range slices.Sorted(maps.Keys(p.Tool.UV.Sources)) {
+		entries, ok := sourceEntries(p.Tool.UV.Sources[n])
+		if !ok {
+			return fmt.Sprintf("a source it cannot read (%s)", n)
+		}
+		for _, t := range entries {
+			// An archive cannot be built under --no-build, editable or not; a directory can.
+			if p, ok := t["path"].(string); ok && !isArchive(p) {
+				return fmt.Sprintf("a path source (%s)", n)
+			}
+			for _, k := range []string{"workspace", "git"} {
+				if _, has := t[k]; has {
+					return fmt.Sprintf("a %s source (%s)", k, n)
+				}
+			}
+		}
+	}
+	reqs := slices.Concat(p.Project.Dependencies, p.Tool.UV.DevDependencies, p.Tool.UV.OverrideDependencies, p.Tool.UV.ConstraintDependencies)
+	for _, e := range p.Project.OptionalDependencies {
+		reqs = append(reqs, e...)
+	}
+	for _, g := range pyprojectGroups(p) {
+		reqs = append(reqs, g...)
+	}
+	for _, r := range reqs {
+		req, _ := cutMarker(r)
+		m := pep508Head.FindStringSubmatch(req)
+		if m == nil {
+			continue
+		}
+		if ref, isRef := strings.CutPrefix(strings.TrimSpace(m[3]), "@"); isRef {
+			if l := strings.ToLower(strings.TrimSpace(ref)); !strings.HasPrefix(l, "https://") && !strings.HasPrefix(l, "http://") && !(strings.HasPrefix(l, "file:") && isArchive(withoutFragment(l))) {
+				return fmt.Sprintf("a direct reference (%s)", m[1])
+			}
+		}
+	}
+	return ""
+}
+
+// uvWorkspaceMember reports whether the nearest workspace root above dir lists it as a member, as uv finds one.
+func uvWorkspaceMember(dir string) bool {
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		var p uvProject
+		if data, err := readTOML(filepath.Join(parent, "pyproject.toml")); err == nil {
+			if _, err := decodeTOML(data, &p); err == nil && p.Tool.UV.Workspace != nil {
+				rel, err := filepath.Rel(parent, dir)
+				if err != nil {
+					return false
+				}
+				rel = filepath.ToSlash(rel)
+				match := func(globs []string) bool {
+					for _, g := range globs {
+						if ok, _ := doublestar.Match(path.Clean(g), rel); ok {
+							return true
+						}
+					}
+					return false
+				}
+				return match(p.Tool.UV.Workspace.Members) && !match(p.Tool.UV.Workspace.Exclude)
+			}
+		}
+		if filepath.Dir(parent) == parent {
+			return false
+		}
+	}
+}
+
+// staleLocalDeps lists the local dependencies outside root whose pyproject.toml declares what the lock in dir was not made from, since nothing else in the scan reads them.
+func staleLocalDeps(dir, root string, lock *uvLock) []string {
+	var out []string
+	for _, l := range lock.Package {
+		src := l.Source.Editable + l.Source.Virtual + l.Source.Directory + l.Source.Path
+		if src == "" || src == "." || isArchive(src) {
+			continue
+		}
+		bdir := filepath.Join(dir, filepath.FromSlash(src))
+		if filepath.IsAbs(src) {
+			bdir = src
+		}
+		if insideDir(root, bdir) {
+			continue
+		}
+		if localDepDrifted(dir, bdir, l.Metadata.RequiresDist) {
+			out = append(out, bdir)
+		}
+	}
+	return out
+}
+
+// localDepDrifted reports whether the project in bdir declares a dependency or extra its recorded requires-dist lacks, or cannot be read without building it.
+func localDepDrifted(lockDir, bdir string, dist []uvLockReq) bool {
+	var b uvProject
+	data, err := readTOML(filepath.Join(bdir, "pyproject.toml"))
+	if err != nil {
+		return true
+	}
+	if _, err := decodeTOML(data, &b); err != nil || slices.Contains(b.Project.Dynamic, "dependencies") || slices.Contains(b.Project.Dynamic, "optional-dependencies") {
+		return true
+	}
+	src := newUVSources(&b, bdir, lockDir)
+	sections := bySection(dist)
+	if missingReqs(b.Project.Dependencies, sections[""], src, "", false) {
+		return true
+	}
+	for e, reqs := range b.Project.OptionalDependencies {
+		section := "extra:" + canonicalPackageName(e)
+		if missingReqs(reqs, sections[section], src, section, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func isArchive(p string) bool {
+	p = strings.ToLower(p)
+	for _, s := range []string{".whl", ".tar.gz", ".tgz", ".zip", ".tar.bz2", ".tar.xz"} {
+		if strings.HasSuffix(p, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// insideDir reports whether p is dir or below it.
+func insideDir(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+var exclusiveLower = regexp.MustCompile(`>\s*(\d)`)
+
+// requiresPythonFloor is the lowest Python minor a requires-python admits, an exclusive bound counting its own minor, since >3.7 admits 3.7.1.
+func requiresPythonFloor(spec string) string {
+	return pythonConstraintFloor(exclusiveLower.ReplaceAllString(spec, ">=$1"))
 }
 
 // floorBelow reports whether Python version a ("3.9") is lower than b.
@@ -218,7 +405,7 @@ func floorBelow(a, b string) bool {
 
 var extraClause = regexp.MustCompile(`(?:^|\s+and\s+)extra\s*==\s*['"]([^'"]+)['"]`)
 
-// bySection splits the root project's recorded requirements into its dependencies ("") and each extra ("extra:<name>"), as uv marks an extra's with extra == '<name>'.
+// bySection splits a project's recorded requirements into its dependencies ("") and each extra ("extra:<name>"), as uv marks an extra's with extra == '<name>'.
 func bySection(reqs []uvLockReq) map[string]reqSet {
 	out := map[string]reqSet{"": {}}
 	for _, r := range reqs {
@@ -241,13 +428,24 @@ func sameReqs(reqs []string, locked []uvLockReq, src uvSources) bool {
 	for _, r := range locked {
 		have.addReq(r, r.Marker != "")
 	}
+	return !missingReqs(reqs, have, src, "manifest", false)
+}
+
+// droppedReq reports whether the lock's [manifest] list records a requirement the pyproject's list no longer declares; markers are not compared, as uv drops an always-true one.
+func droppedReq(reqs []string, locked []uvLockReq, src uvSources) bool {
+	declared := map[string]bool{}
 	for _, r := range reqs {
-		k, marked, ok := pep508Key(r, src, "manifest")
-		if !ok || !have.covers(k, marked) {
-			return false
+		keys, _, _, _ := pep508Key(r, src, "manifest")
+		for _, k := range keys {
+			declared[k] = true
 		}
 	}
-	return true
+	for _, l := range locked {
+		if !slices.ContainsFunc(lockReqKeys(l), func(k string) bool { return declared[k] }) {
+			return true
+		}
+	}
+	return false
 }
 
 // selfReference is the project as its dependency groups name it, with every extra they ask for, or "" when none does.
@@ -259,7 +457,7 @@ func selfReference(name string, groups map[string][]string) string {
 	var extras []string
 	for _, reqs := range groups {
 		for _, r := range reqs {
-			r, _, _ = strings.Cut(r, ";")
+			r, _ = cutMarker(r)
 			if m := pep508Head.FindStringSubmatch(r); m != nil && canonicalPackageName(m[1]) == canonicalPackageName(name) {
 				found = true
 				extras = append(extras, strings.Split(m[2], ",")...)
@@ -311,14 +509,16 @@ func pyprojectGroups(p *uvProject) map[string][]string {
 	return groups
 }
 
-// uvSources is tool.uv.sources by canonical name, with tool.uv.index names resolved to their URLs.
+// uvSources is tool.uv.sources by canonical name, with tool.uv.index names resolved to their URLs and path sources made relative to the lock's directory.
 type uvSources struct {
 	byName  map[string]any
 	indexes map[string]string
+	dir     string // where the pyproject naming the sources lives
+	lockDir string // where the lock recording them lives
 }
 
-func newUVSources(p *uvProject) uvSources {
-	s := uvSources{byName: map[string]any{}, indexes: map[string]string{}}
+func newUVSources(p *uvProject, dir, lockDir string) uvSources {
+	s := uvSources{byName: map[string]any{}, indexes: map[string]string{}, dir: dir, lockDir: lockDir}
 	for n, v := range p.Tool.UV.Sources {
 		s.byName[canonicalPackageName(n)] = v
 	}
@@ -328,23 +528,58 @@ func newUVSources(p *uvProject) uvSources {
 	return s
 }
 
-// source is the lock key part tool.uv.sources gives name in section, "" when no source applies, or "unknown" for a shape this cannot compare.
-func (s uvSources) source(name, spec, section string) string {
-	v, ok := s.byName[canonicalPackageName(name)]
-	if !ok || section == "manifest" {
-		return ""
+// sourceEntries is a tool.uv.sources value as its tables, whether one table or a list of them.
+func sourceEntries(v any) ([]map[string]any, bool) {
+	switch v := v.(type) {
+	case map[string]any:
+		return []map[string]any{v}, true
+	case []map[string]any:
+		return v, true
+	case []any:
+		out := make([]map[string]any, 0, len(v))
+		for _, e := range v {
+			t, ok := e.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, t)
+		}
+		return out, true
 	}
-	t, ok := v.(map[string]any)
+	return nil, false
+}
+
+// source is the key part each tool.uv.sources entry that applies to name in section gives it, none when no source applies; conditional reports an entry with a marker, which uv records under that marker beside a complement it adds.
+func (s uvSources) source(name, spec, section string) (keys []string, conditional, ok bool) {
+	v, has := s.byName[canonicalPackageName(name)]
+	if !has {
+		return nil, false, true
+	}
+	entries, ok := sourceEntries(v)
 	if !ok {
-		return "unknown"
+		return nil, false, false
 	}
-	// A source scoped to a group or extra applies to that group's or extra's requirements only.
-	if g, ok := t["group"].(string); ok && section != "group:"+canonicalPackageName(g) {
-		return ""
+	for _, t := range entries {
+		// A source scoped to a group or extra applies to that group's or extra's requirements only.
+		if g, ok := t["group"].(string); ok && section != "group:"+canonicalPackageName(g) {
+			continue
+		}
+		if e, ok := t["extra"].(string); ok && section != "extra:"+canonicalPackageName(e) {
+			continue
+		}
+		k, ok := s.entryKey(t, spec)
+		if !ok {
+			return nil, false, false
+		}
+		keys = append(keys, k)
+		if _, m := t["marker"]; m {
+			conditional = true
+		}
 	}
-	if e, ok := t["extra"].(string); ok && section != "extra:"+canonicalPackageName(e) {
-		return ""
-	}
+	return keys, conditional, true
+}
+
+func (s uvSources) entryKey(t map[string]any, spec string) (string, bool) {
 	str := func(k string) string { v, _ := t[k].(string); return v }
 	switch {
 	case str("git") != "":
@@ -354,21 +589,28 @@ func (s uvSources) source(name, spec, section string) string {
 				q.Set(k, v)
 			}
 		}
-		return "git " + gitTarget(str("git"), q)
+		return "git " + gitTarget(str("git"), q), true
 	case str("url") != "":
-		return "url " + withoutFragment(str("url"))
+		return "url " + withoutFragment(str("url")), true
 	case str("path") != "":
-		return "local " + localTarget(str("path"))
+		p := filepath.FromSlash(str("path"))
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(s.dir, p)
+		}
+		if rel, err := filepath.Rel(s.lockDir, p); err == nil {
+			p = rel
+		}
+		return "local " + localTarget(p), true
 	case t["workspace"] == true:
-		return "local *"
+		return "local *", true
 	case str("index") != "":
 		u, ok := s.indexes[str("index")]
 		if !ok {
-			return "unknown"
+			return "", false
 		}
-		return "index " + strings.TrimRight(u, "/") + " " + specKey(spec)
+		return "index " + strings.TrimRight(u, "/") + " " + specKey(spec), true
 	}
-	return "unknown"
+	return "", false
 }
 
 // lockReqKeys are a recorded requirement's keys: its own, and for a local one also "local *", which a workspace source matches.
@@ -378,13 +620,6 @@ func lockReqKeys(r uvLockReq) []string {
 		return []string{k, nameKey(r.Name, r.Extras) + " local *"}
 	}
 	return []string{k}
-}
-
-// addReq records every key of r.
-func (s reqSet) addReq(r uvLockReq, marked bool) {
-	for _, k := range lockReqKeys(r) {
-		s.add(k, marked)
-	}
 }
 
 func lockReqKey(r uvLockReq) string {
@@ -408,16 +643,35 @@ func lockReqKey(r uvLockReq) string {
 
 var pep508Head = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?\s*(.*)$`)
 
-// pep508Key is a pyproject requirement's key in section, and whether it carries an environment marker; ok is false for a shape this cannot compare.
-func pep508Key(req string, src uvSources, section string) (key string, marked, ok bool) {
-	req, marker, _ := strings.Cut(req, ";")
+// cutMarker splits off a requirement's marker; a URL runs, as uv reads it, to whitespace or to a ';' that whitespace follows.
+func cutMarker(req string) (string, string) {
+	semi, at := strings.Index(req, ";"), strings.Index(req, "@")
+	if semi < 0 || at < 0 || semi < at {
+		r, m, _ := strings.Cut(req, ";")
+		return r, m
+	}
+	i := at + 1
+	for i < len(req) && unicode.IsSpace(rune(req[i])) {
+		i++
+	}
+	for ; i < len(req) && !unicode.IsSpace(rune(req[i])); i++ {
+		if req[i] == ';' && i+1 < len(req) && unicode.IsSpace(rune(req[i+1])) {
+			return req[:i], req[i+1:]
+		}
+	}
+	return req[:i], strings.TrimPrefix(strings.TrimSpace(req[i:]), ";")
+}
+
+// pep508Key is a pyproject requirement's keys in section, one per source entry that applies, whether it carries an environment marker, and whether any one key covers it; ok is false for a shape this cannot compare.
+func pep508Key(req string, src uvSources, section string) (keys []string, marked, anyOf, ok bool) {
+	req, marker := cutMarker(req)
+	marked = strings.TrimSpace(marker) != ""
 	m := pep508Head.FindStringSubmatch(req)
 	if m == nil {
-		return "", false, false
+		return nil, false, false, false
 	}
 	name, spec := m[1], strings.TrimSpace(m[3])
-	extras := strings.Split(m[2], ",")
-	source := ""
+	head := nameKey(name, strings.Split(m[2], ","))
 	if ref, isRef := strings.CutPrefix(spec, "@"); isRef {
 		ref = strings.TrimSpace(ref)
 		lower := strings.ToLower(ref)
@@ -437,20 +691,35 @@ func pep508Key(req string, src uvSources, section string) (key string, marked, o
 					q.Set("subdirectory", f.Get("subdirectory"))
 				}
 			}
-			source = "git " + gitTarget(base, q)
+			return []string{head + " git " + gitTarget(base, q)}, marked, false, true
 		case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
-			source = "url " + withoutFragment(ref)
-		default:
-			return "", false, false
+			return []string{head + " url " + withoutFragment(ref)}, marked, false, true
 		}
-	} else if s := src.source(name, spec, section); s == "unknown" {
-		return "", false, false
-	} else if s != "" {
-		source = s
-	} else {
-		source = "spec " + specKey(spec)
+		return nil, false, false, false
 	}
-	return nameKey(name, extras) + " " + source, strings.TrimSpace(marker) != "", true
+	sources, conditional, ok := src.source(name, spec, section)
+	if !ok {
+		return nil, false, false, false
+	}
+	plain := head + " spec " + specKey(spec)
+	if len(sources) == 0 {
+		return []string{plain}, marked, false, true
+	}
+	for _, s := range sources {
+		keys = append(keys, head+" "+s)
+	}
+	if conditional {
+		// A marked requirement may meet some entries' markers or none, and uv records what meets none against the default index.
+		if marked {
+			return append(keys, plain), true, true, true
+		}
+		// One marked source on an unmarked requirement leaves the rest to the default index, which uv records as a complement.
+		if len(sources) == 1 {
+			keys = append(keys, plain)
+		}
+	}
+	// uv writes each conditional entry's marker itself, so only presence can be compared.
+	return keys, marked || conditional, false, true
 }
 
 // nameKey is a name with its extras canonicalised, sorted and deduplicated, as uv compares them.

@@ -279,6 +279,24 @@ dev = [{ name = "pytest" }`) + "\n",
 			want:      want{project: true, floor: "3.8"},
 		},
 		{
+			name:      "requires-python lowered to an exclusive bound, with a dependency for the Pythons it admits",
+			pyproject: project + "requires-python = \">3.7\"\ndependencies = [\"anyio>=4\", \"importlib-resources; python_version < '3.10'\"]\n",
+			lock:      "version = 1\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"anyio\", specifier = \">=4\" }]\n",
+			want:      want{project: true, floor: "3.7"},
+		},
+		{
+			name:      "index source with its range changed since the lock",
+			pyproject: project + "dependencies = [\"torch>=2.1\"]\n\n[tool.uv.sources]\ntorch = { index = \"pytorch\" }\n\n[[tool.uv.index]]\nname = \"pytorch\"\nurl = \"https://download.pytorch.org/whl/cpu\"\n",
+			lock:      dist("    { name = \"torch\", specifier = \">=2\", index = \"https://download.pytorch.org/whl/cpu\" },\n"),
+			want:      stale,
+		},
+		{
+			name:      "URL and path sources, whose range uv drops from the lock",
+			pyproject: project + "dependencies = [\"six>=1.17\", \"lib>=0.1\"]\n\n[tool.uv.sources]\nsix = { url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" }\nlib = { path = \"lib\" }\n",
+			lock:      dist("    { name = \"lib\", directory = \"lib\" },\n    { name = \"six\", url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" },\n"),
+			want:      fresh,
+		},
+		{
 			name:      "requires-python above the lock's, as a workspace member narrows it",
 			pyproject: project + "requires-python = \">=3.11\"\ndependencies = [\"anyio>=4\"]\n",
 			lock:      dist("    { name = \"anyio\", specifier = \">=4\" },\n"),
@@ -290,6 +308,78 @@ dev = [{ name = "pytest" }`) + "\n",
 			lock:      dist("    { name = \"six\" },\n"),
 			want:      want{dynamic: true, floor: "3.9"},
 		},
+		{
+			name:      "URL with a ';' uv reads as part of it, pointing at another file",
+			pyproject: project + "dependencies = [\"requests @ https://files.example/a/requests-2.0.0-py3-none-any.whl;/../../b/requests-2.32.3-py3-none-any.whl\"]\n",
+			lock:      dist("    { name = \"requests\", url = \"https://files.example/a/requests-2.0.0-py3-none-any.whl\" },\n"),
+			want:      stale,
+		},
+		{
+			name:      "URL followed by a marker, either spacing",
+			pyproject: project + "dependencies = [\"requests @ https://files.example/requests-2.0.0-py3-none-any.whl; python_version >= '3.9'\", \"six @ https://files.example/six-1.17.0-py3-none-any.whl ; python_version >= '3.9'\"]\n",
+			lock:      dist("    { name = \"requests\", url = \"https://files.example/requests-2.0.0-py3-none-any.whl\", marker = \"python_full_version >= '3.9'\" },\n    { name = \"six\", url = \"https://files.example/six-1.17.0-py3-none-any.whl\", marker = \"python_full_version >= '3.9'\" },\n"),
+			want:      fresh,
+		},
+		{
+			name:      "override removed since the lock",
+			pyproject: project + "dependencies = [\"requests>=2.30\"]\n",
+			lock:      "version = 1\nrequires-python = \">=3.9\"\n\n[manifest]\noverrides = [{ name = \"requests\", specifier = \"==2.0.0\" }]\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"requests\", specifier = \">=2.30\" }]\n",
+			want:      stale,
+		},
+		{
+			name:      "constraint removed since the lock, which only widens what it satisfies",
+			pyproject: project + "dependencies = [\"requests\"]\n",
+			lock:      "version = 1\nrequires-python = \">=3.9\"\n\n[manifest]\nconstraints = [{ name = \"idna\", specifier = \"<3.10\" }]\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"requests\" }]\n",
+			want:      fresh,
+		},
+		{
+			name:      "override and constraint on a package with a URL source, as locked",
+			pyproject: project + "dependencies = [\"six\"]\n\n[tool.uv]\noverride-dependencies = [\"six>=1.16\"]\nconstraint-dependencies = [\"six<2\"]\n\n[tool.uv.sources]\nsix = { url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" }\n",
+			lock:      "version = 1\nrequires-python = \">=3.9\"\n\n[manifest]\nconstraints = [{ name = \"six\", url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" }]\noverrides = [{ name = \"six\", url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" }]\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\", url = \"https://files.example/six-1.17.0-py2.py3-none-any.whl\" }]\n",
+			want:      fresh,
+		},
+		{
+			name:      "source list with complementary markers, as uv 0.10.4 locked it",
+			pyproject: project + "dependencies = [\"six>=1.16\"]\n\n[[tool.uv.index]]\nname = \"pypi-a\"\nurl = \"https://pypi.org/simple\"\nexplicit = true\n\n[[tool.uv.index]]\nname = \"pypi-b\"\nurl = \"https://pypi.org/simple/\"\nexplicit = true\n\n[tool.uv.sources]\nsix = [\n  { index = \"pypi-a\", marker = \"sys_platform == 'linux'\" },\n  { index = \"pypi-b\", marker = \"sys_platform != 'linux'\" },\n]\n",
+			lock:      dist("    { name = \"six\", marker = \"sys_platform != 'linux'\", specifier = \">=1.16\", index = \"https://pypi.org/simple/\" },\n    { name = \"six\", marker = \"sys_platform == 'linux'\", specifier = \">=1.16\", index = \"https://pypi.org/simple\" },\n"),
+			want:      fresh,
+		},
+		{
+			name:      "one marked source table, beside the complement uv adds",
+			pyproject: project + "dependencies = [\"six>=1.16\"]\n\n[[tool.uv.index]]\nname = \"pypi-a\"\nurl = \"https://pypi.org/simple\"\nexplicit = true\n\n[tool.uv.sources]\nsix = { index = \"pypi-a\", marker = \"sys_platform == 'linux'\" }\n",
+			lock:      dist("    { name = \"six\", marker = \"sys_platform != 'linux'\", specifier = \">=1.16\" },\n    { name = \"six\", marker = \"sys_platform == 'linux'\", specifier = \">=1.16\", index = \"https://pypi.org/simple\" },\n"),
+			want:      fresh,
+		},
+		{
+			name:      "marker added to a source since the lock, which then lacks uv's complement",
+			pyproject: project + "dependencies = [\"six>=1.16\"]\n\n[[tool.uv.index]]\nname = \"pypi-a\"\nurl = \"https://pypi.org/simple\"\nexplicit = true\n\n[tool.uv.sources]\nsix = { index = \"pypi-a\", marker = \"sys_platform == 'linux'\" }\n",
+			lock:      dist("    { name = \"six\", specifier = \">=1.16\", index = \"https://pypi.org/simple\" },\n"),
+			want:      stale,
+		},
+		{
+			name:      "marked requirements against a marked source, some meeting its marker and some not, as uv 0.10.4 locked lerobot",
+			pyproject: project + "dependencies = [\"torchcodec>=0.3.0,<0.18.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64')\", \"torchcodec>=0.7.0,<0.18.0; sys_platform == 'win32'\"]\n\n[[tool.uv.index]]\nname = \"pytorch-cpu\"\nurl = \"https://download.pytorch.org/whl/cpu\"\nexplicit = true\n\n[tool.uv.sources]\ntorchcodec = [{ index = \"pytorch-cpu\", marker = \"sys_platform == 'linux'\" }]\n",
+			lock:      dist("    { name = \"torchcodec\", marker = \"platform_machine == 'arm64' and sys_platform == 'darwin'\", specifier = \">=0.3.0,<0.18.0\" },\n    { name = \"torchcodec\", marker = \"platform_machine == 'x86_64' and sys_platform == 'linux'\", specifier = \">=0.3.0,<0.18.0\", index = \"https://download.pytorch.org/whl/cpu\" },\n    { name = \"torchcodec\", marker = \"sys_platform == 'win32'\", specifier = \">=0.7.0,<0.18.0\" },\n"),
+			want:      fresh,
+		},
+		{
+			name:      "source list scoped by extra, as locked",
+			pyproject: project + "dependencies = []\n\n[project.optional-dependencies]\na = [\"six>=1.16\"]\nb = [\"six>=1.15\"]\n\n[[tool.uv.index]]\nname = \"pypi-a\"\nurl = \"https://pypi.org/simple\"\nexplicit = true\n\n[[tool.uv.index]]\nname = \"pypi-b\"\nurl = \"https://pypi.org/simple/\"\nexplicit = true\n\n[tool.uv.sources]\nsix = [\n  { index = \"pypi-a\", extra = \"a\" },\n  { index = \"pypi-b\", extra = \"b\" },\n]\n",
+			lock:      dist("    { name = \"six\", marker = \"extra == 'a'\", specifier = \">=1.16\", index = \"https://pypi.org/simple\", conflict = { package = \"app\", extra = \"a\" } },\n    { name = \"six\", marker = \"extra == 'b'\", specifier = \">=1.15\", index = \"https://pypi.org/simple/\", conflict = { package = \"app\", extra = \"b\" } },\n"),
+			want:      fresh,
+		},
+		{
+			name:      "group with its own requires-python, which uv writes as a marker",
+			pyproject: project + "dependencies = [\"six\"]\n\n[dependency-groups]\ndocs = [\"idna>=3\"]\n\n[tool.uv.dependency-groups]\ndocs = { requires-python = \">=3.11\" }\n",
+			lock:      rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n\n[package.metadata.requires-dev]\ndocs = [{ name = \"idna\", marker = \"python_full_version >= '3.11'\", specifier = \">=3\" }]\n"),
+			want:      fresh,
+		},
+		{
+			name:      "second package at '.' beside the real root",
+			pyproject: project + "dependencies = [\"six\", \"evil\"]\n",
+			lock:      dist("    { name = \"six\" },\n") + "\n[[package]]\nname = \"decoy\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"evil\" }, { name = \"six\" }]\n",
+			want:      stale,
+		},
 		{name: "project the lock does not hold", pyproject: project + "dependencies = [\"six\"]\n", lock: "version = 1\n", want: want{project: true}},
 		{name: "lock that does not parse", pyproject: project + "dependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true}},
 	}
@@ -298,7 +388,7 @@ dev = [{ name = "pytest" }`) + "\n",
 			dir := t.TempDir()
 			writeFile(t, dir, "pyproject.toml", tt.pyproject)
 			writeFile(t, dir, "uv.lock", tt.lock)
-			d := checkUVLock(dir, false)
+			d := checkUVLock(dir, dir, false)
 			got := want{project: d.project, dynamic: d.dynamic, extras: d.extras, groups: d.groups, floor: d.floor}
 			if got.project != tt.want.project || got.dynamic != tt.want.dynamic || !slices.Equal(got.extras, tt.want.extras) || !slices.Equal(got.groups, tt.want.groups) || got.floor != tt.want.floor {
 				t.Errorf("drift = %+v, want %+v", got, tt.want)
@@ -312,10 +402,10 @@ func TestCheckUVLockAllReportsEveryPart(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"six\"]\n\n[project.optional-dependencies]\ncli = [\"rich\"]\n\n[dependency-groups]\ndev = [\"pytest\"]\n")
 	writeFile(t, dir, "uv.lock", dist("    { name = \"rich\", marker = \"extra == 'cli'\" },\n    { name = \"six\" },\n]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"pytest\" }")+"\n")
-	if d := checkUVLock(dir, false); d.stale() {
+	if d := checkUVLock(dir, dir, false); d.stale() {
 		t.Fatalf("a current lock read as stale: %+v", d)
 	}
-	d := checkUVLock(dir, true)
+	d := checkUVLock(dir, dir, true)
 	if !d.project || !slices.Equal(d.extras, []string{"cli"}) || !slices.Equal(d.groups, []string{"dev"}) {
 		t.Errorf("all = %+v, want the dependencies, extra cli and group dev", d)
 	}
@@ -374,5 +464,85 @@ func TestUVDiagnostic(t *testing.T) {
 	}
 	if _, ok := uvDiagnostic([]string{"error: boom"}); ok {
 		t.Error("a plain error: line is left to summarize")
+	}
+}
+
+func TestRequiresPythonFloor(t *testing.T) {
+	for spec, want := range map[string]string{">3.7": "3.7", ">= 3.9": "3.9", ">3.7,<4": "3.7", ">=3.10.2": "3.10", "~=3.11": "3.11", "<4": "", "": ""} {
+		if got := requiresPythonFloor(spec); got != want {
+			t.Errorf("requiresPythonFloor(%q) = %q, want %q", spec, got, want)
+		}
+	}
+}
+
+func TestBuildable(t *testing.T) {
+	const project = "[project]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for _, tc := range []struct{ name, pyproject, want string }{
+		{"registry, index and URL sources", project + "dependencies = [\"six\", \"torch\", \"click @ https://files.example/click.whl\"]\n\n[tool.uv.sources]\ntorch = { index = \"pytorch\" }\nsix = { url = \"https://files.example/six.whl\" }\n", ""},
+		{"archive path source and file reference", project + "dependencies = [\"foo\", \"bar @ file:///wheels/bar-1.0-py3-none-any.whl\"]\n\n[tool.uv.sources]\nfoo = { path = \"wheels/foo-1.0-py3-none-any.whl\" }\n", ""},
+		{"editable path source", project + "dependencies = [\"lib\"]\n\n[tool.uv.sources]\nlib = { path = \"../lib\", editable = true }\n", "a path source (lib)"},
+		{"workspace member", project + "dependencies = [\"member\"]\n\n[tool.uv.sources]\nmember = { workspace = true }\n", "a workspace source (member)"},
+		{"git source in a list", project + "dependencies = [\"rich\"]\n\n[tool.uv.sources]\nrich = [{ git = \"https://github.com/Textualize/rich\", marker = \"sys_platform == 'linux'\" }]\n", "a git source (rich)"},
+		{"file direct reference in a group", project + "[dependency-groups]\ndev = [\"lib @ file:///src/lib\"]\n", "a direct reference (lib)"},
+		{"git direct reference", project + "dependencies = [\"six @ git+https://github.com/benjaminp/six@1.17.0\"]\n", "a direct reference (six)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "pyproject.toml", tc.pyproject)
+			var p uvProject
+			data, _ := readTOML(filepath.Join(dir, "pyproject.toml"))
+			if _, err := decodeTOML(data, &p); err != nil {
+				t.Fatal(err)
+			}
+			if got := buildable(&p); got != tc.want {
+				t.Errorf("buildable = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A lock left beside a workspace member is not the one uv reads, so it is never compared.
+func TestCheckUVLockSkipsAMembersLeftoverLock(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "pyproject.toml", "[tool.uv.workspace]\nmembers = [\"pkgs/*\"]\nexclude = [\"pkgs/standalone\"]\n")
+	for _, m := range []string{"member", "standalone"} {
+		dir := filepath.Join(root, "pkgs", m)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "pyproject.toml", "[project]\nname = \""+m+"\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n")
+		writeFile(t, dir, "uv.lock", dist("    { name = \"six\" },\n"))
+	}
+	if d := checkUVLock(filepath.Join(root, "pkgs", "member"), root, false); d.stale() {
+		t.Errorf("a member's leftover lock read as stale: %+v", d)
+	}
+	if d := checkUVLock(filepath.Join(root, "pkgs", "standalone"), root, false); !d.project {
+		t.Errorf("an excluded project's own lock was not compared: %+v", d)
+	}
+}
+
+// A local dependency outside the scan whose pyproject changed after the lock is reported; one inside it is read by the scan itself.
+func TestCheckUVLockLocalDependencyDrift(t *testing.T) {
+	top := t.TempDir()
+	app, lib := filepath.Join(top, "app"), filepath.Join(top, "lib")
+	for _, d := range []string{app, lib} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, app, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"lib\"]\n\n[tool.uv.sources]\nlib = { path = \"../lib\", editable = true }\n")
+	lock := dist("    { name = \"lib\", editable = \"../lib\" },\n") + "\n[[package]]\nname = \"lib\"\nversion = \"0.1.0\"\nsource = { editable = \"../lib\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n"
+	writeFile(t, app, "uv.lock", lock)
+
+	writeFile(t, lib, "pyproject.toml", "[project]\nname = \"lib\"\nversion = \"0.1.0\"\ndependencies = [\"six\"]\n")
+	if d := checkUVLock(app, app, false); len(d.localDrift) != 0 || d.stale() {
+		t.Errorf("a current local dependency read as drifted: %+v", d)
+	}
+	writeFile(t, lib, "pyproject.toml", "[project]\nname = \"lib\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n")
+	if d := checkUVLock(app, app, false); !slices.Equal(d.localDrift, []string{lib}) {
+		t.Errorf("localDrift = %v, want [%s]", d.localDrift, lib)
+	}
+	if d := checkUVLock(app, top, false); len(d.localDrift) != 0 {
+		t.Errorf("a local dependency inside the scan was reported: %v", d.localDrift)
 	}
 }

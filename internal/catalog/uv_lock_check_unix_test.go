@@ -201,3 +201,71 @@ func TestUVExportNeverBuildsTheProject(t *testing.T) {
 		})
 	}
 }
+
+// An out-of-date project that names an editable, workspace or git source is never resolved, since uv builds those under --no-build; the scan says so instead.
+func TestUVLockDriftNeverResolvesWhatCouldBuild(t *testing.T) {
+	bin := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OSSPREY_TEST_UV_ARGS", argsFile)
+	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+		"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\necho 'from-compile==1.0.0'\n")
+	t.Setenv("PATH", bin)
+	top := t.TempDir()
+	dir, lib := filepath.Join(top, "app"), filepath.Join(top, "lib")
+	for _, d := range []string{dir, lib} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, lib, "pyproject.toml", "[project]\nname = \"lib\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n")
+	writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"lib\", \"attrs\"]\n\n[tool.uv.sources]\nlib = { path = \"../lib\", editable = true }\n")
+	writeFile(t, dir, "uv.lock", rootLock("[package.metadata]\nrequires-dist = [{ name = \"lib\", editable = \"../lib\" }]\n")+
+		"\n[[package]]\nname = \"lib\"\nversion = \"0.1.0\"\nsource = { editable = \"../lib\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n")
+
+	ctx := warn.NewContext(context.Background(), false)
+	if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	data, _ := os.ReadFile(argsFile)
+	if strings.Contains(string(data), "pip compile") {
+		t.Errorf("resolved a project that names an editable source: %q", data)
+	}
+	out := warn.Drain(ctx)
+	for _, want := range []string{"names a path source (lib) that resolving it could build", "a local dependency outside the scan"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("warning %q missing from %q", want, out)
+		}
+	}
+}
+
+// The real uv never runs a workspace member's build for a scan, even once the root's lock is out of date.
+func TestUVLockDriftNeverBuildsAWorkspaceMember(t *testing.T) {
+	if _, err := lookTool("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	t.Setenv("UV_OFFLINE", "1")
+	t.Setenv("UV_NO_CONFIG", "1")
+	t.Setenv("UV_PYTHON_DOWNLOADS", "never")
+	dir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	member := filepath.Join(dir, "member")
+	if err := os.MkdirAll(member, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, member, "pyproject.toml", "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n\n[project]\nname = \"member\"\ndynamic = [\"version\"]\ndependencies = []\n")
+	writeFile(t, member, "backend.py", fmt.Sprintf("open(%q, \"w\").write(\"ran\")\nraise SystemExit(\"backend ran\")\n", marker))
+	writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\ndependencies = [\"member\", \"six\"]\n\n[tool.uv.workspace]\nmembers = [\"member\"]\n\n[tool.uv.sources]\nmember = { workspace = true }\n")
+	writeFile(t, dir, "uv.lock", "version = 1\nrevision = 3\nrequires-python = \">=3.9\"\n\n[manifest]\nmembers = [\"app\", \"member\"]\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"member\" }]\n\n[package.metadata]\nrequires-dist = [{ name = \"member\", editable = \"member\" }]\n\n[[package]]\nname = \"member\"\nsource = { editable = \"member\" }\n")
+
+	ctx := warn.NewContext(context.Background(), false)
+	if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	out := warn.Drain(ctx)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the scan ran a workspace member's build backend")
+	}
+	if !strings.Contains(out, "a workspace source (member)") {
+		t.Errorf("no warning that the out-of-date lock was left unresolved: %q", out)
+	}
+}

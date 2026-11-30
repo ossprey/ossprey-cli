@@ -37,6 +37,15 @@ way. A part that fails to resolve, for example because it needs a build or the
 index is unreachable, gets a warning that gives the cause and says only the
 lock covers it. A changed environment marker is noticed only when it is
 removed.
+
+That resolve never runs for a project that names a local directory, a
+workspace member or a git repository as a source, or as a direct reference,
+because uv builds those to read them even when told not to build anything.
+For such a project an out-of-date lock gets a warning that says so, and only
+the lock is scanned until `uv lock` is run. A local dependency outside the
+scanned directory whose `pyproject.toml` declares something the lock was not
+made from gets the same warning.
+
 A project that computes
 its dependencies in its build (`dynamic = ["dependencies"]`) cannot be checked
 against its lock without running that build, so its lock is read as written,

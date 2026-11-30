@@ -95,11 +95,14 @@ func (c *UVCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pk
 
 // coverLockDrift adds what pyproject.toml declares that its uv.lock was not made from, since uv export --frozen reads only the lock; all treats every part as changed.
 func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkgs []pkg.Package, loc file.Location, all bool) []pkg.Package {
-	d := checkUVLock(dir, all)
-	lock := filepath.Join(dir, "uv.lock")
-	if r, err := filepath.Rel(c.root, lock); err == nil && filepath.IsLocal(r) {
-		lock = r
+	d := checkUVLock(dir, c.root, all)
+	rel := func(p string) string {
+		if r, err := filepath.Rel(c.root, p); err == nil && filepath.IsLocal(r) {
+			return r
+		}
+		return p
 	}
+	lock := rel(filepath.Join(dir, "uv.lock"))
 	if d.dynamic {
 		warn.Add(ctx, warn.Entry{
 			Class: "uv:dynamic-lock",
@@ -108,7 +111,29 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 			Item:  lock,
 		})
 	}
+	for _, b := range d.localDrift {
+		warn.Add(ctx, warn.Entry{
+			Class: "uv:stale-local-dep",
+			One:   fmt.Sprintf("uv: %s is older than %s, a local dependency outside the scan, whose new requirements are not covered (run uv lock)", lock, rel(filepath.Join(b, "pyproject.toml"))),
+			Many:  "uv: %d local dependencies outside the scan declare requirements their uv.lock was not made from, which are not covered (OSSPREY_VERBOSE=1 lists them)",
+			Item:  fmt.Sprintf("%s: %s", lock, b),
+		})
+	}
 	if !d.stale() {
+		return pkgs
+	}
+	// uv pip compile builds an editable or workspace directory even under --no-build, so a project that can reach one is never resolved here.
+	if d.buildable != "" {
+		state := "is older than pyproject.toml"
+		if all {
+			state = "could not be exported"
+		}
+		warn.Add(ctx, warn.Entry{
+			Class: "uv:stale-lock-buildable",
+			One:   fmt.Sprintf("uv: %s %s, which names %s that resolving it could build, so only the lock covers it (run uv lock)", lock, state, d.buildable),
+			Many:  "uv: %d uv.lock files are out of date for projects naming sources that resolving them could build, so only the locks cover them (OSSPREY_VERBOSE=1 lists them)",
+			Item:  fmt.Sprintf("%s: %s", lock, d.buildable),
+		})
 		return pkgs
 	}
 	pins, skipped := pinFiles(cache, dir, d)
@@ -159,6 +184,9 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 		e := catalogerEntry("uv", relToRoot(c.root, err))
 		e.Class = "uv:stale-lock"
 		e.One = fmt.Sprintf("uv: %s is older than pyproject.toml, whose %s could not be resolved (%s), so only the lock covers them", lock, what, cause)
+		if all {
+			e.One = fmt.Sprintf("uv: %s could not be exported, and pyproject.toml's %s could not be resolved (%s), so they are not covered", lock, what, cause)
+		}
 		e.Many = "uv: %d parts of pyproject.toml files newer than their uv.lock could not be resolved, so only the locks cover them (OSSPREY_VERBOSE=1 lists why)"
 		e.Item = fmt.Sprintf("%s, %s: %s", lock, what, cause)
 		warn.Add(ctx, e)
