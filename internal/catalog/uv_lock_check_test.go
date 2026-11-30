@@ -573,7 +573,7 @@ func TestCheckUVLockLocalDependencyDrift(t *testing.T) {
 func TestPyprojectGroupsExpandsEachGroupOnce(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("[dependency-groups]\n")
-	const n = 300
+	const n = 100
 	for i := 0; i < n; i++ {
 		fmt.Fprintf(&b, "g%d = [\"pkg%d\"", i, i)
 		if i+1 < n {
@@ -604,5 +604,36 @@ func TestPyprojectGroupsExpandsEachGroupOnce(t *testing.T) {
 	}
 	if groups["m0"] != nil {
 		t.Errorf("a group in an include cycle expanded to %d requirements, want nil", len(groups["m0"]))
+	}
+}
+
+// A chain of groups each including the next would hold the square of its length; past maxGroupEntries every group reads as unreadable instead.
+func TestPyprojectGroupsBoundsAChain(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("[dependency-groups]\n")
+	const n = 20000
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "g%d = [\"p%d\"", i, i)
+		if i+1 < n {
+			fmt.Fprintf(&b, ", {include-group = \"g%d\"}", i+1)
+		}
+		b.WriteString("]\n")
+	}
+	if b.Len() > maxManifestBytes {
+		t.Fatalf("fixture is %d bytes, over the %d a scan reads", b.Len(), maxManifestBytes)
+	}
+	var p uvProject
+	if _, err := decodeTOML([]byte(b.String()), &p); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	groups := pyprojectGroups(&p)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("expanding a %d-group chain took %s", n, took)
+	}
+	for g, reqs := range groups {
+		if reqs != nil {
+			t.Fatalf("group %s expanded to %d requirements past the bound", g, len(reqs))
+		}
 	}
 }

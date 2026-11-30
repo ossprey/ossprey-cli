@@ -498,7 +498,10 @@ func selfReference(name string, groups map[string][]string) (string, []string) {
 	return nameKey(name, extras), slices.Compact(in)
 }
 
-// pyprojectGroups is each dependency group's requirements with its include-group entries expanded, as uv records them, and tool.uv.dev-dependencies under "dev" as uv merges them; a group in an include cycle, which uv refuses, maps to nil.
+// maxGroupEntries bounds the requirements all expanded groups may hold together, since a chain of groups each including the next grows with the square of its length.
+const maxGroupEntries = 20000
+
+// pyprojectGroups is each dependency group's requirements with its include-group entries expanded, as uv records them, and tool.uv.dev-dependencies under "dev" as uv merges them; a group in an include cycle, which uv refuses, maps to nil, and so does every group once the expansion outgrows maxGroupEntries.
 func pyprojectGroups(p *uvProject) map[string][]string {
 	byName := map[string]string{}
 	for g := range p.DependencyGroups {
@@ -508,8 +511,12 @@ func pyprojectGroups(p *uvProject) map[string][]string {
 	done := map[string][]string{}
 	cyclic := map[string]bool{}
 	visiting := map[string]bool{}
+	total := 0
 	var expand func(g string) []string
 	expand = func(g string) []string {
+		if total > maxGroupEntries {
+			return nil
+		}
 		if r, ok := done[g]; ok {
 			return r
 		}
@@ -524,9 +531,13 @@ func pyprojectGroups(p *uvProject) map[string][]string {
 			if !seen[r] {
 				seen[r] = true
 				reqs = append(reqs, r)
+				total++
 			}
 		}
 		for _, e := range p.DependencyGroups[g] {
+			if total > maxGroupEntries {
+				break
+			}
 			switch v := e.(type) {
 			case string:
 				add(v)
@@ -534,6 +545,9 @@ func pyprojectGroups(p *uvProject) map[string][]string {
 				if inc, ok := v["include-group"].(string); ok {
 					target := byName[canonicalPackageName(inc)]
 					for _, r := range expand(target) {
+						if total > maxGroupEntries {
+							break
+						}
 						add(r)
 					}
 					if cyclic[target] {
@@ -549,6 +563,12 @@ func pyprojectGroups(p *uvProject) map[string][]string {
 	groups := map[string][]string{}
 	for g := range p.DependencyGroups {
 		groups[g] = expand(g)
+	}
+	if total > maxGroupEntries {
+		for g := range groups {
+			groups[g] = nil
+		}
+		return groups
 	}
 	for g := range cyclic {
 		if _, ok := groups[g]; ok {
