@@ -41,6 +41,11 @@ const (
 	// as clean. Malware still wins the verdict when both are present, and
 	// TooLarge is filled either way.
 	VerdictTooLarge Verdict = "too_large"
+	// VerdictUnverified is the same outcome under the warn or allow policy:
+	// no malware was flagged, a package was too large to verify, and the user
+	// chose not to fail on it. Non-failing (exit 0), but never "clean", since
+	// TooLarge names packages nobody checked.
+	VerdictUnverified Verdict = "unverified"
 )
 
 // Finding is one malicious package, pre-split so a consumer doesn't have to
@@ -100,7 +105,10 @@ type Report struct {
 // below it, "clean" when it found nothing. Findings are split across the two
 // arrays by the same floor that decides the exit code, so a caller that lowers
 // the floor cannot end up with a report that disagrees with its own exit status.
-func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
+//
+// policy decides what a too-large package does to the verdict: "too_large"
+// under block, "unverified" under warn or allow. TooLarge is filled either way.
+func NewReport(sbom *ossbom.SBOM, floor severity.Level, policy TooLargePolicy) Report {
 	r := Report{
 		Verdict:    VerdictClean,
 		Project:    sbom.Env.Project,
@@ -137,6 +145,8 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
 	switch {
 	case len(r.Findings) > 0:
 		r.Verdict = VerdictMalware
+	case len(r.TooLarge) > 0 && policy == TooLargeWarn, len(r.TooLarge) > 0 && policy == TooLargeAllow:
+		r.Verdict = VerdictUnverified
 	case len(r.TooLarge) > 0:
 		r.Verdict = VerdictTooLarge
 	case len(r.Informational) > 0:
@@ -149,7 +159,7 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level) Report {
 // The verdict is deliberately neither clean nor malware: nothing was checked,
 // and a consumer must not report "no malware found" off the back of it.
 func SkippedReport(sbom *ossbom.SBOM, floor severity.Level, message, resetAt string) Report {
-	r := NewReport(sbom, floor)
+	r := NewReport(sbom, floor, TooLargeBlock)
 	r.Verdict = VerdictSkipped
 	r.Skipped = &Skip{Message: message, ResetAt: resetAt}
 	return r

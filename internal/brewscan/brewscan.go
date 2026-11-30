@@ -71,6 +71,9 @@ type Options struct {
 	SkipCI    bool
 	Passive   bool
 	MonitorID string
+	// OnTooLarge is the response to a TOO_LARGE finding
+	// (OSSPREY_ON_TOO_LARGE). Empty is block.
+	OnTooLarge scan.TooLargePolicy
 }
 
 // installVerbs install formulae from source or a bottle built from it.
@@ -182,10 +185,11 @@ func report(ctx context.Context, opts Options, sbom *ossbom.SBOM) error {
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
+		forward.TooLargeLines(errOut, sbom, opts.OnTooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `brew %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
 	}
-	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("brew "+strings.Join(opts.Args, " "))) {
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("brew "+strings.Join(opts.Args, " ")), opts.OnTooLarge) {
 		return forward.ErrTooLarge
 	}
 	// Printed even when quiet, like the package forwarders' clean line; a

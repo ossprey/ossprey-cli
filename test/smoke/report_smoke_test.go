@@ -30,7 +30,7 @@ type report struct {
 		Name     string `json:"name"`
 		Severity string `json:"severity"`
 	} `json:"informational"`
-	// TooLarge is set with verdict "too_large" (or beside "malware"): packages
+	// TooLarge is set with verdict "too_large" or "unverified" (or beside "malware"): packages
 	// over the platform's size limit, which fail the run.
 	TooLarge []struct {
 		Purl    string `json:"purl"`

@@ -181,6 +181,14 @@ var unscannedTypes = map[string]bool{"NOT_FOUND": true, "UNSUPPORTED": true, "LO
 // as an unchecked package that may pass through.
 const FindingTooLarge = "TOO_LARGE"
 
+// Unverified counts the components no verdict covers: the unscanned ones plus
+// those too large to verify. A clean line counts only what is left, so a
+// too-large package let through by the user's policy is never claimed as
+// checked.
+func (s *SBOM) Unverified() int {
+	return min(s.Unscanned()+len(s.TooLarge()), len(s.Components))
+}
+
 // TooLarge returns the TOO_LARGE findings, one per purl, in response order.
 func (s *SBOM) TooLarge() []Finding {
 	var out []Finding

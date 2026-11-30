@@ -82,3 +82,76 @@ func TestTooLargeFailsScanAndCheck(t *testing.T) {
 		})
 	}
 }
+
+// warn and allow let scan and check pass, never claim the package was checked,
+// and write an "unverified" report with too_large filled. The flag beats the
+// environment.
+func TestTooLargePolicyOnScanAndCheck(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("OSSPREY_ON_TOO_LARGE", "block")
+	url := tooLargeAPI(t, false)
+
+	for _, policy := range []string{"warn", "allow"} {
+		for _, tc := range []struct {
+			name string
+			run  func(report string) error
+		}{
+			{"scan", func(report string) error {
+				return runScan(t, npmProject(t), "--url", url, "--api-key", "k", "--report", report, "--on-too-large", policy)
+			}},
+			{"check", func(report string) error {
+				return runCheck(t, "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k", "--report", report, "--on-too-large", policy)
+			}},
+		} {
+			t.Run(policy+"/"+tc.name, func(t *testing.T) {
+				var verdict bytes.Buffer
+				old := verdictOut
+				verdictOut = &verdict
+				t.Cleanup(func() { verdictOut = old })
+
+				report := filepath.Join(t.TempDir(), "report.json")
+				var err error
+				stdout := captureStdout(t, func() { err = tc.run(report) })
+				if err != nil {
+					t.Fatalf("err = %v, want success under %s", err, policy)
+				}
+				warned := strings.Contains(verdict.String(), "Warning: left-pad:1.3.0 (npm) is too large for Ossprey to verify")
+				if warned != (policy == "warn") {
+					t.Errorf("warning printed = %v under %s:\n%s", warned, policy, verdict.String())
+				}
+				if !strings.Contains(stdout, "No malware found in 0 of 1 packages") {
+					t.Errorf("clean line must not count the package as checked, stdout = %q", stdout)
+				}
+				if r := readReport(t, report); r.Verdict != scan.VerdictUnverified || len(r.TooLarge) != 1 {
+					t.Errorf("report = %+v, want verdict unverified with too_large", r)
+				}
+			})
+		}
+	}
+}
+
+// An unreadable policy is an error before anything is scanned, from the flag
+// or the environment, never a quiet allow.
+func TestTooLargePolicyRejectsTyposEarly(t *testing.T) {
+	isolateConfig(t)
+	url := unreachableAPI(t)
+	if err := runCheck(t, "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k", "--on-too-large", "ignore"); err == nil || !strings.Contains(err.Error(), "--on-too-large") {
+		t.Errorf("flag typo: err = %v", err)
+	}
+	t.Setenv("OSSPREY_ON_TOO_LARGE", "alow")
+	if err := runScan(t, npmProject(t), "--url", url, "--api-key", "k"); err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") {
+		t.Errorf("env typo: err = %v", err)
+	}
+	// The flag overrides a bad environment value.
+	if p, err := resolveTooLargePolicy("warn"); err != nil || p != scan.TooLargeWarn {
+		t.Errorf("flag over env = %q, %v", p, err)
+	}
+	// The wrappers read it too, except where nothing is gated.
+	if _, err := wrapperTooLargePolicy(false); err == nil {
+		t.Error("wrapper accepted a typo")
+	}
+	if p, err := wrapperTooLargePolicy(true); err != nil || p != scan.TooLargeBlock {
+		t.Errorf("passive wrapper = %q, %v; want block and no error", p, err)
+	}
+}

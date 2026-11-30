@@ -523,6 +523,19 @@ func TestRun_PassiveRunsBrewBeforeAnyLookup(t *testing.T) {
 func TestRun_TooLargeBlocksBrew(t *testing.T) {
 	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
 	c := stub(t, false)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
+	if !errors.Is(err, forward.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if len(c.execs)+len(c.handoffs) != 0 {
+		t.Errorf("brew ran despite a source too large to verify")
+	}
+}
+
+// markTooLarge makes the stubbed check report every component TOO_LARGE, on
+// top of whatever stub set up. Call it after stub.
+func markTooLarge() {
 	inner := checkFn
 	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
 		sbom, err := inner(ctx, o)
@@ -531,11 +544,34 @@ func TestRun_TooLargeBlocksBrew(t *testing.T) {
 		}
 		return sbom, err
 	}
+}
+
+// Malware returns first, but the too-large source is still named (review
+// comment 4740621111).
+func TestRun_MalwareBlockStillNamesTooLarge(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	stub(t, true)
+	markTooLarge()
 	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
-	if !errors.Is(err, forward.ErrTooLarge) {
-		t.Fatalf("err = %v, want ErrTooLarge", err)
+	if !errors.Is(err, forward.ErrBlocked) {
+		t.Fatalf("err = %v, want ErrBlocked", err)
 	}
-	if len(c.execs)+len(c.handoffs) != 0 {
-		t.Errorf("brew ran despite a source too large to verify")
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") {
+		t.Errorf("too-large source not named beside the malware block:\n%s", out)
+	}
+}
+
+func TestRun_TooLargeWarnRunsBrew(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	markTooLarge()
+	if err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: scan.TooLargeWarn}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.handoffs) != 1 {
+		t.Errorf("handoffs = %v, want brew run once", c.handoffs)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
 	}
 }

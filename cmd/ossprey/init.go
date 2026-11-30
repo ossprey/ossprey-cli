@@ -44,14 +44,15 @@ const maxKeyExpiry = 2 * 365 * 24 * time.Hour
 func newInitCmd() *cobra.Command {
 	defaults := auth.ConfigFromEnv()
 	var (
-		cfg       auth.Config
-		apiURL    string
-		keyName   string
-		keyExpiry time.Duration
-		noKey     bool
-		doScan    bool
-		noScan    bool
-		keyStdout bool
+		cfg        auth.Config
+		apiURL     string
+		keyName    string
+		keyExpiry  time.Duration
+		noKey      bool
+		doScan     bool
+		noScan     bool
+		keyStdout  bool
+		onTooLarge string
 	)
 
 	cmd := &cobra.Command{
@@ -98,6 +99,11 @@ key name.`,
 			}
 			if _, err := os.Stat(path); err != nil {
 				return fmt.Errorf("project path: %w", err)
+			}
+			// Validated before the login, so a typo costs nothing.
+			tooLargePolicy, err := resolveTooLargePolicy(onTooLarge)
+			if err != nil {
+				return err
 			}
 			if !noKey {
 				if keyExpiry <= 0 {
@@ -152,7 +158,7 @@ key name.`,
 			} else {
 				fmt.Fprintln(logOut, "[3/3] Scanning with your login (no API key to test)...")
 			}
-			if err := runFirstScan(ctx, path, apiURL, keyValue(key)); err != nil {
+			if err := runFirstScan(ctx, path, apiURL, keyValue(key), tooLargePolicy); err != nil {
 				return err
 			}
 			printNextStepsTo(logOut, key != nil)
@@ -166,6 +172,7 @@ key name.`,
 	cmd.Flags().BoolVar(&noKey, "no-key", false, "don't create an API key (use when CI already has one)")
 	cmd.Flags().BoolVar(&doScan, "scan", false, "run the example scan without asking")
 	cmd.Flags().BoolVar(&noScan, "no-scan", false, "skip the example scan without asking")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does in the scan: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&keyStdout, "key-stdout", false, "print only the key to stdout (for piping); implies no scan")
 	cmd.MarkFlagsMutuallyExclusive("scan", "no-scan")
 	// --key-stdout keeps stdout clean for a pipe; a scan would write its verdict
@@ -409,7 +416,7 @@ func printNextStepsTo(out io.Writer, haveKey bool) {
 // runFirstScan catalogs the project and reports the verdict exactly like
 // `ossprey scan`. apiKey is the key just minted: passing it makes a clean scan
 // proof the credential works. Empty falls back to the stored login.
-func runFirstScan(ctx context.Context, path, apiURL, apiKey string) error {
+func runFirstScan(ctx context.Context, path, apiURL, apiKey string, policy scan.TooLargePolicy) error {
 	// Announced the same way `ossprey scan` announces them: init's third step
 	// is that scan, and it is the first thing a new user ever watches this tool
 	// do, so it is the last place that should sit silent for a minute.
@@ -432,7 +439,7 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string) error {
 	}
 
 	hasMalware := reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
-	tooLarge := reportTooLarge(sbom)
+	tooLarge := reportTooLarge(sbom, policy)
 	if hasMalware {
 		os.Exit(1)
 	}

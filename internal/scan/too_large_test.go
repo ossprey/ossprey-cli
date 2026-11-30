@@ -20,7 +20,7 @@ func tooLargeSBOM() *ossbom.SBOM {
 // A too-large package gets its own verdict and key, so a consumer cannot read
 // the run as clean, and the existing keys keep their meaning.
 func TestNewReportTooLarge(t *testing.T) {
-	r := NewReport(tooLargeSBOM(), severity.FailingFloor)
+	r := NewReport(tooLargeSBOM(), severity.FailingFloor, TooLargeBlock)
 	if r.Verdict != VerdictTooLarge {
 		t.Errorf("verdict = %q, want %q", r.Verdict, VerdictTooLarge)
 	}
@@ -55,7 +55,7 @@ func TestNewReportTooLarge(t *testing.T) {
 func TestNewReportMalwareWinsOverTooLarge(t *testing.T) {
 	s := tooLargeSBOM()
 	s.AddVulnerability(ossbom.NewMalwareVulnerability("V1", "pkg:npm/fine@1.0.0", "bad"))
-	r := NewReport(s, severity.FailingFloor)
+	r := NewReport(s, severity.FailingFloor, TooLargeBlock)
 	if r.Verdict != VerdictMalware || len(r.TooLarge) != 1 {
 		t.Errorf("verdict/too_large = %q/%d, want malware/1", r.Verdict, len(r.TooLarge))
 	}
@@ -65,7 +65,7 @@ func TestNewReportMalwareWinsOverTooLarge(t *testing.T) {
 func TestReportOmitsTooLargeWhenNone(t *testing.T) {
 	s := ossbom.New(ossbom.Environment{})
 	s.AddComponent(ossbom.Component{Name: "fine", Version: "1.0.0", Type: "npm"})
-	blob, err := json.Marshal(NewReport(s, severity.FailingFloor))
+	blob, err := json.Marshal(NewReport(s, severity.FailingFloor, TooLargeBlock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,5 +87,34 @@ func TestTooLargeReportsSanitisesAPIText(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], "too large for Ossprey to verify") {
 		t.Errorf("line = %q", lines[0])
+	}
+}
+
+// Under warn or allow the run does not fail, but the report is never clean:
+// "unverified", with too_large still filled. Malware still wins.
+func TestNewReportTooLargePolicies(t *testing.T) {
+	for _, p := range []TooLargePolicy{TooLargeWarn, TooLargeAllow} {
+		r := NewReport(tooLargeSBOM(), severity.FailingFloor, p)
+		if r.Verdict != VerdictUnverified || len(r.TooLarge) != 1 {
+			t.Errorf("%s: verdict/too_large = %q/%d, want unverified/1", p, r.Verdict, len(r.TooLarge))
+		}
+		s := tooLargeSBOM()
+		s.AddVulnerability(ossbom.NewMalwareVulnerability("V1", "pkg:npm/fine@1.0.0", "bad"))
+		if r := NewReport(s, severity.FailingFloor, p); r.Verdict != VerdictMalware || len(r.TooLarge) != 1 {
+			t.Errorf("%s with malware: verdict/too_large = %q/%d", p, r.Verdict, len(r.TooLarge))
+		}
+	}
+}
+
+func TestParseTooLargePolicy(t *testing.T) {
+	for in, want := range map[string]TooLargePolicy{"": TooLargeBlock, "block": TooLargeBlock, " Warn ": TooLargeWarn, "ALLOW": TooLargeAllow} {
+		if got, err := ParseTooLargePolicy(in); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"off", "ignore", "1", "allow-all"} {
+		if got, err := ParseTooLargePolicy(bad); err == nil {
+			t.Errorf("%q = %q, want an error", bad, got)
+		}
 	}
 }

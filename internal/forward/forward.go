@@ -62,22 +62,43 @@ var ErrBlocked = errors.New("install blocked: malware detected")
 // the report is already printed.
 var ErrTooLarge = errors.New("blocked: package too large to verify")
 
-// ReportTooLarge prints the refusal for packages too large to verify, one
-// line per package and a blocked line naming cmd, and reports whether there
-// was any. Shared by every wrapper that gates a command on a verdict, so the
-// wording cannot drift between them. Not the malware banner: nothing was
-// found, the package simply could not be checked.
-func ReportTooLarge(w io.Writer, sbom *ossbom.SBOM, cmd string) bool {
+// TooLargeLines prints one line per package too large to verify, worded for
+// the policy: an error under block, a warning under warn (printed even when
+// quiet, since the user asked to be told), and only under OSSPREY_VERBOSE for
+// allow, which treats the package as unchecked. It returns how many there
+// were. The malware branches call it too, so a too-large package is named
+// beside a malware block rather than hidden by it.
+func TooLargeLines(w io.Writer, sbom *ossbom.SBOM, policy scan.TooLargePolicy) int {
 	lines := scan.TooLargeReports(sbom)
-	if len(lines) == 0 {
-		return false
-	}
 	profile := ansi.Detect(w)
 	for _, msg := range lines {
-		fmt.Fprintln(w, profile.Red("Error: WARNING: "+msg))
+		switch policy {
+		case scan.TooLargeWarn:
+			fmt.Fprintln(w, "ossprey: warning: "+msg+" (installing anyway: "+env.OnTooLargeEnv+"=warn)")
+		case scan.TooLargeAllow:
+			if env.Verbose() {
+				fmt.Fprintln(w, "ossprey: "+msg+" (allowed: "+env.OnTooLargeEnv+"=allow)")
+			}
+		default:
+			fmt.Fprintln(w, profile.Red("Error: WARNING: "+msg))
+		}
+	}
+	return len(lines)
+}
+
+// ReportTooLarge prints the packages too large to verify and, under the block
+// policy, the refusal naming cmd; it reports whether cmd must be refused.
+// Shared by every wrapper that gates a command on a verdict, so the wording
+// cannot drift between them. Not the malware banner: nothing was found, the
+// package simply could not be checked. Whether a package is too large is the
+// platform's call (a TOO_LARGE finding); what to do about it is the user's.
+func ReportTooLarge(w io.Writer, sbom *ossbom.SBOM, cmd string, policy scan.TooLargePolicy) bool {
+	n := TooLargeLines(w, sbom, policy)
+	if n == 0 || policy == scan.TooLargeWarn || policy == scan.TooLargeAllow {
+		return false
 	}
 	what := "a package too large to verify"
-	if len(lines) > 1 {
+	if n > 1 {
 		what = "packages too large to verify"
 	}
 	fmt.Fprintf(w, "ossprey: blocked `%s`: %s was not installed\n", cmd, what)
@@ -467,6 +488,9 @@ type Options struct {
 	// recorded for each package (uv records none). Project scans apply all
 	// of it, from the lockfile.
 	Trust trust.Policy
+	// OnTooLarge is the response to a package the platform reports as too
+	// large to verify (OSSPREY_ON_TOO_LARGE). Empty is block.
+	OnTooLarge scan.TooLargePolicy
 }
 
 // Run executes the forwarder flow:
@@ -787,15 +811,15 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
-		for _, msg := range scan.TooLargeReports(sbom) {
-			fmt.Fprintln(errOut, profile.Red("Error: WARNING: "+msg))
-		}
+		TooLargeLines(errOut, sbom, opts.OnTooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `%s %s`\n", m.Bin, strings.Join(opts.Args, " "))
 		return ErrBlocked
 	}
-	// Ahead of every clean or unchecked outcome below: a package too large to
-	// verify is refused, never forwarded as clean or as "unchecked".
-	if ReportTooLarge(errOut, sbom, strings.TrimSpace(m.Bin+" "+strings.Join(opts.Args, " "))) {
+	// Ahead of every clean or unchecked outcome below: under the default block
+	// policy a package too large to verify is refused, never forwarded as clean
+	// or as "unchecked". Under warn or allow it falls through, and CleanVerdict
+	// leaves it out of the count.
+	if ReportTooLarge(errOut, sbom, strings.TrimSpace(m.Bin+" "+strings.Join(opts.Args, " ")), opts.OnTooLarge) {
 		return ErrTooLarge
 	}
 	// Both messages sit after the malware check, never in front of it: gating the
@@ -834,13 +858,10 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 // the failing floor it says so: quiet mode hides that finding's note, and a
 // bare "no malware found" would deny a finding the scan made.
 func CleanVerdict(sbom *ossbom.SBOM, informational int, coverage string) (string, bool) {
-	// Callers refuse a too-large package before asking; this is the backstop
-	// that keeps one from ever reading as clean.
-	if len(sbom.TooLarge()) > 0 {
-		return "", false
-	}
+	// Unverified, not Unscanned: a too-large package the policy let through
+	// was not checked, so the line must not count it.
 	n := len(sbom.Components)
-	scanned := n - sbom.Unscanned()
+	scanned := n - sbom.Unverified()
 	if n == 0 || scanned <= 0 {
 		return "", false
 	}

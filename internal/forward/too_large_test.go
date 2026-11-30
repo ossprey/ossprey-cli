@@ -8,6 +8,7 @@ import (
 
 	"github.com/ossprey/ossprey-cli/internal/check"
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
+	"github.com/ossprey/ossprey-cli/internal/scan"
 )
 
 func tooLargeSBOM(withMalware bool) func(context.Context, check.Options) (*ossbom.SBOM, error) {
@@ -95,10 +96,60 @@ func TestRun_TooLargeOnAManifestInstallIsNotUnchecked(t *testing.T) {
 	}
 }
 
-// The backstop: no caller can word a too-large SBOM as clean.
-func TestCleanVerdictRefusesTooLarge(t *testing.T) {
+// The clean line never counts a too-large package as checked, whatever the
+// policy let through.
+func TestCleanVerdictDoesNotCountTooLarge(t *testing.T) {
 	s, _ := tooLargeSBOM(false)(context.Background(), check.Options{})
+	if v, ok := CleanVerdict(s, 0, ""); !ok || v != "no malware found in 1 of 2 packages" {
+		t.Errorf("CleanVerdict = %q, %v", v, ok)
+	}
+	s.Findings = append(s.Findings, ossbom.Finding{Purl: "pkg:npm/fine@1.0.0", Type: ossbom.FindingTooLarge})
 	if v, ok := CleanVerdict(s, 0, ""); ok {
-		t.Errorf("CleanVerdict = %q, true; want no verdict", v)
+		t.Errorf("CleanVerdict = %q, true; want no verdict when nothing was checked", v)
+	}
+}
+
+// warn names the package and installs; allow installs and says nothing at
+// the default level. Neither claims the package was checked.
+func TestRun_TooLargePolicies(t *testing.T) {
+	for _, tc := range []struct {
+		policy scan.TooLargePolicy
+		want   string
+	}{
+		{scan.TooLargeWarn, "ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (installing anyway: OSSPREY_ON_TOO_LARGE=warn)\n" +
+			"ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
+		{scan.TooLargeAllow, "ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			ex := &stubExec{}
+			swap(t, ex.fn, tooLargeSBOM(false))
+			out, err := quietOutput(t, context.Background(), Options{
+				Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: tc.policy,
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !ex.called {
+				t.Fatal("the install did not run")
+			}
+			if out != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", out, tc.want)
+			}
+		})
+	}
+}
+
+// warn does not soften malware: the block stands and the package is named.
+func TestRun_TooLargeWarnBesideMalwareStillBlocks(t *testing.T) {
+	ex := &stubExec{}
+	swap(t, ex.fn, tooLargeSBOM(true))
+	out, err := quietOutput(t, context.Background(), Options{
+		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: scan.TooLargeWarn,
+	})
+	if !errors.Is(err, ErrBlocked) || ex.called {
+		t.Fatalf("err = %v, called = %v; want ErrBlocked and no install", err, ex.called)
+	}
+	if !strings.Contains(out, "ossprey: warning: huge:1.0.0 (npm) is too large") {
+		t.Errorf("too-large package not named:\n%s", out)
 	}
 }

@@ -238,14 +238,7 @@ func TestRun_PassiveSubmitsAfterGit(t *testing.T) {
 func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
 	fakeGitHub(t)
 	c := stub(t, false)
-	inner := checkFn
-	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
-		sbom, err := inner(ctx, o)
-		for _, comp := range sbom.Components {
-			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
-		}
-		return sbom, err
-	}
+	markTooLarge()
 	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
 	if !errors.Is(err, forward.ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
@@ -254,6 +247,50 @@ func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
 		t.Errorf("git ran on a repo too large to verify: execs=%v handoffs=%v", c.execs, c.handoffs)
 	}
 	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// markTooLarge makes the stubbed check report every component TOO_LARGE, on
+// top of whatever stub set up. Call it after stub.
+func markTooLarge() {
+	inner := checkFn
+	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
+		sbom, err := inner(ctx, o)
+		for _, comp := range sbom.Components {
+			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
+		}
+		return sbom, err
+	}
+}
+
+// Malware returns first, but the too-large repo is still named.
+func TestRun_MalwareBlockStillNamesTooLarge(t *testing.T) {
+	fakeGitHub(t)
+	stub(t, true)
+	markTooLarge()
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
+	if !errors.Is(err, forward.ErrBlocked) {
+		t.Fatalf("err = %v, want ErrBlocked", err)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") {
+		t.Errorf("too-large repo not named beside the malware block:\n%s", out)
+	}
+}
+
+// warn lets git run with a warning, and no clean claim for the repo.
+func TestRun_TooLargeWarnRunsGit(t *testing.T) {
+	fakeGitHub(t)
+	c := stub(t, false)
+	markTooLarge()
+	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: scan.TooLargeWarn}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.handoffs) != 1 {
+		t.Errorf("handoffs = %v, want git run once", c.handoffs)
+	}
+	out := errOut.(*bytes.Buffer).String()
+	if !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
 		t.Errorf("output:\n%s", out)
 	}
 }

@@ -372,7 +372,13 @@ Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify and was not 
 ossprey: blocked `npm install huge@1.0.0`: a package too large to verify was not installed
 ```
 
-A passive install (watchdog or monitor) still blocks nothing.
+Set `OSSPREY_ON_TOO_LARGE=warn` to install anyway with a warning line per
+package, or `allow` to treat such a package as unchecked (see
+[too large to verify](cli-reference.md#packages-too-large-to-verify)). Either
+way the verdict line leaves it out of its count (`no malware found in 1 of 2
+packages`). The default stays `block`, because padding a package past the
+limit is an attack. A passive install (watchdog or monitor) still blocks
+nothing and reads no value.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive

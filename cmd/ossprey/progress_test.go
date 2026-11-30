@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ossprey/ossprey-cli/internal/scan"
 )
 
 // captureProgress swaps the indicator's writer for a buffer. A bytes.Buffer is
@@ -187,7 +189,7 @@ func TestInitFirstScanAnnouncesBothWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runFirstScan(t.Context(), dir, srv.URL, "test-key"); err != nil {
+	if err := runFirstScan(t.Context(), dir, srv.URL, "test-key", scan.TooLargeBlock); err != nil {
 		t.Fatalf("runFirstScan: %v", err)
 	}
 
