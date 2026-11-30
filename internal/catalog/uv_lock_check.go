@@ -172,8 +172,8 @@ func warnUnlockedDeps(ctx context.Context, root, dir string) {
 	}
 	warn.Add(ctx, warn.Entry{
 		Class: "uv:stale-lock",
-		One:   fmt.Sprintf("uv: %s is older than pyproject.toml, which lists %s that the lock does not, so those were not scanned (run uv lock)", lock, names),
-		Many:  "uv: %d uv.lock files are older than their pyproject.toml, so dependencies added since were not scanned (OSSPREY_VERBOSE=1 lists them)",
+		One:   fmt.Sprintf("uv: %s is older than pyproject.toml, which lists %s that the lock does not record, so what they install is not fully covered (run uv lock)", lock, names),
+		Many:  "uv: %d uv.lock files are older than their pyproject.toml, so what was added since is not fully covered (OSSPREY_VERBOSE=1 lists them)",
 		Item:  fmt.Sprintf("%s: %s", lock, names),
 	})
 }

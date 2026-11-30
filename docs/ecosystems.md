@@ -26,8 +26,10 @@ crate with no `Cargo.lock` always catalogues direct dependencies only.
 A `uv.lock` is read as written. uv is never asked to check it against the
 project, because that check builds the project, running its `setup.py` or
 build backend. When `pyproject.toml` lists a dependency the lock does not
-record, the scan names it in a warning and does not scan it; run `uv lock` to
-cover it. A project that computes its dependencies in its build
+record, the scan names it in a warning. A dependency or extra added that way is
+still reported as a direct dependency, but without the packages it pulls in,
+and a dependency-group entry is not reported at all; run `uv lock` to cover
+them. A project that computes its dependencies in its build
 (`dynamic = ["dependencies"]`) gets a warning that its lock is read as written.
 
 A `Cargo.toml` range takes its version only from its own workspace's
