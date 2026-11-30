@@ -359,7 +359,7 @@ func newScanCmd() *cobra.Command {
 			}
 
 			hasMalware := reportMalware(sbom, floor)
-			tooLarge := reportTooLarge(sbom, tooLargePolicy)
+			tooLarge := reportTooLarge(sbom, tooLargePolicy, verbose || env.Verbose())
 			if hasMalware {
 				os.Exit(1)
 			}
@@ -515,7 +515,7 @@ func newCheckCmd() *cobra.Command {
 			}
 
 			hasMalware := reportMalware(sbom, floor)
-			tooLarge := reportTooLarge(sbom, tooLargePolicy)
+			tooLarge := reportTooLarge(sbom, tooLargePolicy, env.Verbose())
 			if hasMalware {
 				os.Exit(1)
 			}
@@ -745,8 +745,9 @@ func (e errTooLarge) Error() string {
 // reportTooLarge prints the packages too large to verify, worded for the
 // policy, and returns errTooLarge under block, nil otherwise. Printed beside a
 // malware verdict too, so the user sees everything that was not verified;
-// the caller decides the exit, and malware's exit 1 wins.
-func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy) error {
+// the caller decides the exit, and malware's exit 1 wins. Under allow the
+// packages are named only when verbose.
+func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool) error {
 	lines := scan.TooLargeReports(sbom)
 	if len(lines) == 0 {
 		return nil
@@ -758,7 +759,10 @@ func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy) error {
 			fmt.Fprintln(verdictOut, "Warning: "+msg)
 		case scan.TooLargeAllow:
 			// Treated as unchecked, like an unsupported package: the clean line
-			// leaves it out of its count and says nothing more.
+			// leaves it out of its count and, unless verbose, says nothing more.
+			if verbose {
+				fmt.Fprintln(verdictOut, "Note: "+msg+" (size policy: "+env.OnTooLargeEnv+"=allow)")
+			}
 		default:
 			fmt.Fprintln(verdictOut, profile.Red("Error: WARNING: "+msg))
 		}

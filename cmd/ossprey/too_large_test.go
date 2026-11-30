@@ -155,3 +155,51 @@ func TestTooLargePolicyRejectsTyposEarly(t *testing.T) {
 		t.Errorf("passive wrapper = %q, %v; want block and no error", p, err)
 	}
 }
+
+// Malware beside a too-large package exits 1 through main, not 2: the
+// malware verdict wins, and the report says malware.
+func TestMalwareAndTooLargeExitsAsMalware(t *testing.T) {
+	project := npmProject(t)
+	url := tooLargeAPI(t, true)
+	report := filepath.Join(t.TempDir(), "report.json")
+
+	res := runMain(t, project, nil, "scan", ".", "--url", url, "--api-key", "k", "--report", report)
+	if res.code != 1 {
+		t.Fatalf("exit = %d, want 1 (malware)\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "left-pad:1.3.0 (npm) is too large for Ossprey to verify") {
+		t.Errorf("the too-large package must still be named beside the malware verdict:\n%s", res.stdout)
+	}
+	if r := readReport(t, report); r.Verdict != scan.VerdictMalware {
+		t.Errorf("report verdict = %q, want %q", r.Verdict, scan.VerdictMalware)
+	}
+}
+
+// allow is quiet by default and names the package under OSSPREY_VERBOSE.
+func TestTooLargeAllowNamesThePackageWhenVerbose(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("NO_COLOR", "1")
+	url := tooLargeAPI(t, false)
+
+	for _, verbose := range []string{"", "1"} {
+		t.Run("verbose="+verbose, func(t *testing.T) {
+			t.Setenv("OSSPREY_VERBOSE", verbose)
+			var verdict bytes.Buffer
+			old := verdictOut
+			verdictOut = &verdict
+			t.Cleanup(func() { verdictOut = old })
+
+			var err error
+			captureStdout(t, func() {
+				err = runCheck(t, "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k", "--on-too-large", "allow")
+			})
+			if err != nil {
+				t.Fatalf("err = %v, want success under allow", err)
+			}
+			named := strings.Contains(verdict.String(), "Note: left-pad:1.3.0 (npm) is too large for Ossprey to verify")
+			if named != (verbose == "1") {
+				t.Errorf("package named = %v with OSSPREY_VERBOSE=%q:\n%s", named, verbose, verdict.String())
+			}
+		})
+	}
+}

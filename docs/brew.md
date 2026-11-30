@@ -1,8 +1,9 @@
 # Brew wrapper — check a formula's source before you install it
 
 `ossprey brew` checks the **GitHub repositories** a Homebrew formula, and each
-of its runtime dependencies, is built from. Malware blocks the install;
-anything else runs the real brew.
+of its runtime dependencies, is built from. Malware blocks the install, and
+so does a repo too large to verify under the default `block` policy; anything
+else runs the real brew.
 
 ```sh
 ossprey brew install ripgrep

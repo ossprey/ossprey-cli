@@ -18,6 +18,7 @@ import (
 
 	"github.com/ossprey/ossprey-cli/internal/auth"
 	"github.com/ossprey/ossprey-cli/internal/client"
+	"github.com/ossprey/ossprey-cli/internal/env"
 	"github.com/ossprey/ossprey-cli/internal/progress"
 	"github.com/ossprey/ossprey-cli/internal/scan"
 	"github.com/ossprey/ossprey-cli/internal/severity"
@@ -439,13 +440,13 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string, policy scan.
 	}
 
 	hasMalware := reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
-	tooLarge := reportTooLarge(sbom, policy)
+	tooLarge := reportTooLarge(sbom, policy, env.Verbose())
 	if hasMalware {
 		os.Exit(1)
 	}
 	if tooLarge != nil {
 		return tooLarge
 	}
-	fmt.Println("No malware found. See your scans at https://dashboard.ossprey.com")
+	fmt.Println(noMalwareLine(sbom) + ". See your scans at https://dashboard.ossprey.com")
 	return nil
 }

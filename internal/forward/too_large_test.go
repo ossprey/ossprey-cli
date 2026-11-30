@@ -67,6 +67,9 @@ func TestRun_MalwareAndTooLargeBlocksAsMalware(t *testing.T) {
 	if !errors.Is(err, ErrBlocked) {
 		t.Fatalf("err: got %v, want ErrBlocked", err)
 	}
+	if errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err: got %v, malware must win over ErrTooLarge", err)
+	}
 	if ex.called {
 		t.Fatal("a blocked install must not run the manager")
 	}
@@ -116,7 +119,7 @@ func TestRun_TooLargePolicies(t *testing.T) {
 		policy scan.TooLargePolicy
 		want   string
 	}{
-		{scan.TooLargeWarn, "ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (installing anyway: OSSPREY_ON_TOO_LARGE=warn)\n" +
+		{scan.TooLargeWarn, "ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (size policy: OSSPREY_ON_TOO_LARGE=warn)\n" +
 			"ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
 		{scan.TooLargeAllow, "ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
 	} {

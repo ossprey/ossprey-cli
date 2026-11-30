@@ -74,10 +74,10 @@ func TooLargeLines(w io.Writer, sbom *ossbom.SBOM, policy scan.TooLargePolicy) i
 	for _, msg := range lines {
 		switch policy {
 		case scan.TooLargeWarn:
-			fmt.Fprintln(w, "ossprey: warning: "+msg+" (installing anyway: "+env.OnTooLargeEnv+"=warn)")
+			fmt.Fprintln(w, "ossprey: warning: "+msg+" (size policy: "+env.OnTooLargeEnv+"=warn)")
 		case scan.TooLargeAllow:
 			if env.Verbose() {
-				fmt.Fprintln(w, "ossprey: "+msg+" (allowed: "+env.OnTooLargeEnv+"=allow)")
+				fmt.Fprintln(w, "ossprey: "+msg+" (size policy: "+env.OnTooLargeEnv+"=allow)")
 			}
 		default:
 			fmt.Fprintln(w, profile.Red("Error: WARNING: "+msg))
