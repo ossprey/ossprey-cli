@@ -147,11 +147,11 @@ func TestTooLargePolicyRejectsTyposEarly(t *testing.T) {
 	if p, err := resolveTooLargePolicy("warn"); err != nil || p != scan.TooLargeWarn {
 		t.Errorf("flag over env = %q, %v", p, err)
 	}
-	// The wrappers read it too, except where nothing is gated.
-	if _, err := wrapperTooLargePolicy(false); err == nil {
+	// The wrappers read it too, at the gate, except where nothing is gated.
+	if _, err := wrapperTooLargePolicy(false)(); err == nil {
 		t.Error("wrapper accepted a typo")
 	}
-	if p, err := wrapperTooLargePolicy(true); err != nil || p != scan.TooLargeBlock {
+	if p, err := wrapperTooLargePolicy(true)(); err != nil || p != scan.TooLargeBlock {
 		t.Errorf("passive wrapper = %q, %v; want block and no error", p, err)
 	}
 }

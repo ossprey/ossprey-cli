@@ -55,9 +55,9 @@ type Options struct {
 	SkipCI    bool
 	Passive   bool
 	MonitorID string
-	// OnTooLarge is the response to a TOO_LARGE finding
-	// (OSSPREY_ON_TOO_LARGE). Empty is block.
-	OnTooLarge scan.TooLargePolicy
+	// OnTooLarge resolves the response to a TOO_LARGE finding
+	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is block.
+	OnTooLarge forward.TooLargePolicyFunc
 }
 
 // Repo names one GitHub repository at a ref.
@@ -160,6 +160,10 @@ func Run(ctx context.Context, opts Options) error {
 // too large to verify, else execs the real git.
 func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) error {
 	flushWarnings(ctx)
+	tooLarge, err := opts.OnTooLarge.Resolve()
+	if err != nil {
+		return err
+	}
 	summary, hasMalware := scan.MalwareReports(sbom, severity.FailingFloor)
 	if env.Verbose() {
 		for _, msg := range summary.Informational {
@@ -172,13 +176,13 @@ func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) err
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
-		forward.TooLargeLines(errOut, sbom, opts.OnTooLarge)
+		forward.TooLargeLines(errOut, sbom, tooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `git %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
 	}
 	// A verdict the platform reached, so it fails closed even though git's
 	// lookup errors fail open: a repo padded past the size limit is an evasion.
-	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("git "+strings.Join(opts.Args, " ")), opts.OnTooLarge) {
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("git "+strings.Join(opts.Args, " ")), tooLarge) {
 		return forward.ErrTooLarge
 	}
 	if len(sbom.Components) > 0 && sbom.Unverified() >= len(sbom.Components) {

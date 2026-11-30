@@ -51,9 +51,12 @@ Block is the default because padding a package past the size limit is an
 attack: under `warn` or `allow` such a package is installed without a malware
 check. Under every value the `No malware found in <n> of <total> packages` line
 leaves the package out of its count, and when malware is found in the same run
-the exit is `1`. Any other value is an error (exit `2`) before anything is
-scanned. Passive mode reads no value from the environment, since it gates
-nothing.
+the exit is `1`. Any other value is an error (exit `2`): before anything is
+scanned for `scan`, `check` and `init`, and for the forwarders and the git and
+brew wrappers only on a command they check, before it runs. A command they
+pass through untouched (`npm run build`, `git status`, `brew list`) never reads
+the value, so a typo cannot break it. Passive mode reads no value from the
+environment, since it gates nothing.
 
 A finding below the failing floor is reported as a `Note:` line and does not
 fail the scan. The default floor is `Info`, the bottom of the scale, so nothing

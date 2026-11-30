@@ -566,11 +566,7 @@ func newForwardCmd(bin string) *cobra.Command {
 				return invalidMonitorErr(monitor)
 			}
 			passive := env.Passive() || monitor != ""
-			tooLargePolicy, err := wrapperTooLargePolicy(passive)
-			if err != nil {
-				return err
-			}
-			err = forward.Run(cmd.Context(), forward.Options{
+			err := forward.Run(cmd.Context(), forward.Options{
 				Bin:        bin,
 				Args:       args,
 				APIURL:     apiURL,
@@ -579,7 +575,7 @@ func newForwardCmd(bin string) *cobra.Command {
 				Passive:    env.Passive() || monitor != "",
 				MonitorID:  monitor,
 				Trust:      loadTrust(os.Stderr),
-				OnTooLarge: tooLargePolicy,
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
@@ -604,18 +600,14 @@ func newGitCmd() *cobra.Command {
 				return invalidMonitorErr(monitor)
 			}
 			passive := env.Passive() || monitor != ""
-			tooLargePolicy, err := wrapperTooLargePolicy(passive)
-			if err != nil {
-				return err
-			}
-			err = gitscan.Run(cmd.Context(), gitscan.Options{
+			err := gitscan.Run(cmd.Context(), gitscan.Options{
 				Args:       args,
 				APIURL:     apiURL,
 				APIKey:     os.Getenv("OSSPREY_API_KEY"),
 				SkipCI:     env.SkipCI(),
 				Passive:    env.Passive() || monitor != "",
 				MonitorID:  monitor,
-				OnTooLarge: tooLargePolicy,
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
@@ -639,18 +631,14 @@ func newBrewCmd() *cobra.Command {
 				return invalidMonitorErr(monitor)
 			}
 			passive := env.Passive() || monitor != ""
-			tooLargePolicy, err := wrapperTooLargePolicy(passive)
-			if err != nil {
-				return err
-			}
-			err = brewscan.Run(cmd.Context(), brewscan.Options{
+			err := brewscan.Run(cmd.Context(), brewscan.Options{
 				Args:       args,
 				APIURL:     apiURL,
 				APIKey:     os.Getenv("OSSPREY_API_KEY"),
 				SkipCI:     env.SkipCI(),
 				Passive:    env.Passive() || monitor != "",
 				MonitorID:  monitor,
-				OnTooLarge: tooLargePolicy,
+				OnTooLarge: wrapperTooLargePolicy(passive),
 			})
 			return forwardResult(err)
 		},
@@ -792,13 +780,17 @@ func resolveTooLargePolicy(flag string) (scan.TooLargePolicy, error) {
 }
 
 // wrapperTooLargePolicy is resolveTooLargePolicy for the forwarders, git and
-// brew, which parse no flags. Not read in passive mode or with skip-ci, where
-// nothing is gated, so a typo cannot break an install that blocks nothing.
-func wrapperTooLargePolicy(passive bool) (scan.TooLargePolicy, error) {
-	if passive || env.SkipCI() {
-		return scan.TooLargeBlock, nil
+// brew, which parse no flags. They call it only at the gate, so a typo refuses
+// a gated install and never a command forwarded untouched (`npm run build`,
+// `git status`, `brew list`). Not read at all in passive mode or with skip-ci,
+// where nothing is gated.
+func wrapperTooLargePolicy(passive bool) forward.TooLargePolicyFunc {
+	return func() (scan.TooLargePolicy, error) {
+		if passive || env.SkipCI() {
+			return scan.TooLargeBlock, nil
+		}
+		return resolveTooLargePolicy("")
 	}
-	return resolveTooLargePolicy("")
 }
 
 // parseFloorOverride reads the per-run floor from --fail-on, or Unknown when this

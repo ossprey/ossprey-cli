@@ -71,9 +71,9 @@ type Options struct {
 	SkipCI    bool
 	Passive   bool
 	MonitorID string
-	// OnTooLarge is the response to a TOO_LARGE finding
-	// (OSSPREY_ON_TOO_LARGE). Empty is block.
-	OnTooLarge scan.TooLargePolicy
+	// OnTooLarge resolves the response to a TOO_LARGE finding
+	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is block.
+	OnTooLarge forward.TooLargePolicyFunc
 }
 
 // installVerbs install formulae from source or a bottle built from it.
@@ -173,6 +173,10 @@ func passive(ctx context.Context, opts Options, req request) {
 
 func report(ctx context.Context, opts Options, sbom *ossbom.SBOM) error {
 	flushWarnings(ctx)
+	tooLarge, err := opts.OnTooLarge.Resolve()
+	if err != nil {
+		return err
+	}
 	summary, hasMalware := scan.MalwareReports(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
 	if env.Verbose() {
 		for _, msg := range summary.Informational {
@@ -185,11 +189,11 @@ func report(ctx context.Context, opts Options, sbom *ossbom.SBOM) error {
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
-		forward.TooLargeLines(errOut, sbom, opts.OnTooLarge)
+		forward.TooLargeLines(errOut, sbom, tooLarge)
 		fmt.Fprintf(errOut, "ossprey: blocked `brew %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
 	}
-	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("brew "+strings.Join(opts.Args, " ")), opts.OnTooLarge) {
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("brew "+strings.Join(opts.Args, " ")), tooLarge) {
 		return forward.ErrTooLarge
 	}
 	// Printed even when quiet, like the package forwarders' clean line; a

@@ -565,7 +565,7 @@ func TestRun_TooLargeWarnRunsBrew(t *testing.T) {
 	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
 	c := stub(t, false)
 	markTooLarge()
-	if err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: scan.TooLargeWarn}); err != nil {
+	if err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeWarn, nil }}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.handoffs) != 1 {
@@ -573,5 +573,31 @@ func TestRun_TooLargeWarnRunsBrew(t *testing.T) {
 	}
 	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+// An unreadable OSSPREY_ON_TOO_LARGE is read only at the gate: `brew list`
+// still runs, while a checked command is refused with the policy's error
+// before brew runs.
+func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
+	bad := func() (scan.TooLargePolicy, error) {
+		return "", errors.New("OSSPREY_ON_TOO_LARGE: unknown policy")
+	}
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	if err := Run(context.Background(), Options{Args: []string{"list"}, OnTooLarge: bad}); err != nil {
+		t.Fatalf("brew list: err = %v, want forwarded", err)
+	}
+	if len(c.checks) != 0 || len(c.execs)+len(c.handoffs) != 1 {
+		t.Fatalf("brew list not forwarded untouched: checks=%d execs=%v handoffs=%v", len(c.checks), c.execs, c.handoffs)
+	}
+
+	c = stub(t, false)
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: bad})
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") {
+		t.Fatalf("gated command: err = %v, want the policy error", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Fatalf("brew ran despite an unreadable policy: execs=%v handoffs=%v", c.execs, c.handoffs)
 	}
 }

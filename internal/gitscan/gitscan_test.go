@@ -283,7 +283,7 @@ func TestRun_TooLargeWarnRunsGit(t *testing.T) {
 	fakeGitHub(t)
 	c := stub(t, false)
 	markTooLarge()
-	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: scan.TooLargeWarn}); err != nil {
+	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeWarn, nil }}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.handoffs) != 1 {
@@ -292,5 +292,31 @@ func TestRun_TooLargeWarnRunsGit(t *testing.T) {
 	out := errOut.(*bytes.Buffer).String()
 	if !strings.Contains(out, "ossprey: warning: ") || strings.Contains(out, "no malware found") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+// An unreadable OSSPREY_ON_TOO_LARGE is read only at the gate: `git status`
+// still runs, while a checked command is refused with the policy's error
+// before git runs.
+func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
+	bad := func() (scan.TooLargePolicy, error) {
+		return "", errors.New("OSSPREY_ON_TOO_LARGE: unknown policy")
+	}
+	fakeGitHub(t)
+	c := stub(t, false)
+	if err := Run(context.Background(), Options{Args: []string{"status"}, OnTooLarge: bad}); err != nil {
+		t.Fatalf("git status: err = %v, want forwarded", err)
+	}
+	if len(c.checks) != 0 || len(c.execs)+len(c.handoffs) != 1 {
+		t.Fatalf("git status not forwarded untouched: checks=%d execs=%v handoffs=%v", len(c.checks), c.execs, c.handoffs)
+	}
+
+	c = stub(t, false)
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: bad})
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") {
+		t.Fatalf("gated command: err = %v, want the policy error", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Fatalf("git ran despite an unreadable policy: execs=%v handoffs=%v", c.execs, c.handoffs)
 	}
 }

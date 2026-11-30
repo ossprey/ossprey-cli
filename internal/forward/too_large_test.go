@@ -11,6 +11,10 @@ import (
 	"github.com/ossprey/ossprey-cli/internal/scan"
 )
 
+func policyOf(p scan.TooLargePolicy) TooLargePolicyFunc {
+	return func() (scan.TooLargePolicy, error) { return p, nil }
+}
+
 func tooLargeSBOM(withMalware bool) func(context.Context, check.Options) (*ossbom.SBOM, error) {
 	return func(context.Context, check.Options) (*ossbom.SBOM, error) {
 		s := ossbom.New(ossbom.Environment{})
@@ -127,7 +131,7 @@ func TestRun_TooLargePolicies(t *testing.T) {
 			ex := &stubExec{}
 			swap(t, ex.fn, tooLargeSBOM(false))
 			out, err := quietOutput(t, context.Background(), Options{
-				Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: tc.policy,
+				Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: policyOf(tc.policy),
 			})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -147,12 +151,43 @@ func TestRun_TooLargeWarnBesideMalwareStillBlocks(t *testing.T) {
 	ex := &stubExec{}
 	swap(t, ex.fn, tooLargeSBOM(true))
 	out, err := quietOutput(t, context.Background(), Options{
-		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: scan.TooLargeWarn,
+		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"}, OnTooLarge: policyOf(scan.TooLargeWarn),
 	})
 	if !errors.Is(err, ErrBlocked) || ex.called {
 		t.Fatalf("err = %v, called = %v; want ErrBlocked and no install", err, ex.called)
 	}
 	if !strings.Contains(out, "ossprey: warning: huge:1.0.0 (npm) is too large") {
 		t.Errorf("too-large package not named:\n%s", out)
+	}
+}
+
+// An unreadable OSSPREY_ON_TOO_LARGE is read only at the gate: a command the
+// forwarder does not check still runs, while a checked install is refused
+// with the policy's error before the manager runs.
+func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
+	bad := TooLargePolicyFunc(func() (scan.TooLargePolicy, error) {
+		return "", errors.New("OSSPREY_ON_TOO_LARGE: unknown policy")
+	})
+
+	ex := &stubExec{}
+	swap(t, ex.fn, func(context.Context, check.Options) (*ossbom.SBOM, error) {
+		t.Error("npm run build must not be checked")
+		return nil, nil
+	})
+	if err := Run(context.Background(), Options{Bin: "npm", Args: []string{"run", "build"}, OnTooLarge: bad}); err != nil {
+		t.Fatalf("npm run build: err = %v, want forwarded", err)
+	}
+	if !ex.called || strings.Join(ex.args, " ") != "run build" {
+		t.Fatalf("npm run build was not forwarded: called = %v, args = %q", ex.called, ex.args)
+	}
+
+	ex = &stubExec{}
+	swap(t, ex.fn, tooLargeSBOM(false))
+	_, err := quietOutput(t, context.Background(), Options{Bin: "npm", Args: []string{"install", "fine@1.0.0"}, OnTooLarge: bad})
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("gated install: err = %v, want the policy error", err)
+	}
+	if ex.called {
+		t.Fatal("a gated install with an unreadable policy must not run the manager")
 	}
 }

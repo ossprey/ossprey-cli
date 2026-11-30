@@ -379,8 +379,10 @@ package, or `allow` to treat such a package as unchecked (see
 [too large to verify](cli-reference.md#packages-too-large-to-verify)). Either
 way the verdict line leaves it out of its count (`no malware found in 1 of 2
 packages`). The default stays `block`, because padding a package past the
-limit is an attack. A passive install (watchdog or monitor) still blocks
-nothing and reads no value.
+limit is an attack. Any other value refuses a checked install (exit `2`)
+before the manager runs, but is never read for a command the forwarder passes
+through untouched, such as `npm run build`. A passive install (watchdog or
+monitor) still blocks nothing and reads no value.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive
