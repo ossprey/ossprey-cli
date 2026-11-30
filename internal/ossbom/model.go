@@ -174,6 +174,27 @@ type Finding struct {
 // Mirrors the platform's SKIP_FINDING_TYPES.
 var unscannedTypes = map[string]bool{"NOT_FOUND": true, "UNSUPPORTED": true, "LOOKUP_ONLY": true}
 
+// FindingTooLarge marks a package the platform would not download or unpack
+// because it exceeds the analysis size limit (OSS-1588). It is deliberately
+// not in unscannedTypes: padding a package past the limit is an evasion an
+// attacker controls, so every gate treats it as a failure to verify, never
+// as an unchecked package that may pass through.
+const FindingTooLarge = "TOO_LARGE"
+
+// TooLarge returns the TOO_LARGE findings, one per purl, in response order.
+func (s *SBOM) TooLarge() []Finding {
+	var out []Finding
+	seen := map[string]bool{}
+	for _, f := range s.Findings {
+		if f.Type != FindingTooLarge || seen[f.Purl] {
+			continue
+		}
+		seen[f.Purl] = true
+		out = append(out, f)
+	}
+	return out
+}
+
 // Unscanned counts the components the scan did not check. Clamped, because a
 // backend that expands one submitted purl into several can report more skips
 // than this SBOM has components.

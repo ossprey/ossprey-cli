@@ -519,3 +519,23 @@ func TestRun_PassiveRunsBrewBeforeAnyLookup(t *testing.T) {
 		t.Errorf("order = %v, want brew first", order)
 	}
 }
+
+func TestRun_TooLargeBlocksBrew(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	inner := checkFn
+	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
+		sbom, err := inner(ctx, o)
+		for _, comp := range sbom.Components {
+			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
+		}
+		return sbom, err
+	}
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
+	if !errors.Is(err, forward.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if len(c.execs)+len(c.handoffs) != 0 {
+		t.Errorf("brew ran despite a source too large to verify")
+	}
+}

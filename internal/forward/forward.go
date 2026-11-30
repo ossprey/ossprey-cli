@@ -54,6 +54,36 @@ var (
 // already printed the report).
 var ErrBlocked = errors.New("install blocked: malware detected")
 
+// ErrTooLarge is returned when no malware was found but a package was too
+// large for the platform to verify (ossbom.FindingTooLarge), and the command
+// was refused. Fail closed: padding a package past the size limit is an
+// evasion an attacker controls. Kept apart from ErrBlocked so callers can exit
+// 2 ("could not verify") and keep exit 1 for malware alone. Like ErrBlocked,
+// the report is already printed.
+var ErrTooLarge = errors.New("blocked: package too large to verify")
+
+// ReportTooLarge prints the refusal for packages too large to verify, one
+// line per package and a blocked line naming cmd, and reports whether there
+// was any. Shared by every wrapper that gates a command on a verdict, so the
+// wording cannot drift between them. Not the malware banner: nothing was
+// found, the package simply could not be checked.
+func ReportTooLarge(w io.Writer, sbom *ossbom.SBOM, cmd string) bool {
+	lines := scan.TooLargeReports(sbom)
+	if len(lines) == 0 {
+		return false
+	}
+	profile := ansi.Detect(w)
+	for _, msg := range lines {
+		fmt.Fprintln(w, profile.Red("Error: WARNING: "+msg))
+	}
+	what := "a package too large to verify"
+	if len(lines) > 1 {
+		what = "packages too large to verify"
+	}
+	fmt.Fprintf(w, "ossprey: blocked `%s`: %s was not installed\n", cmd, what)
+	return true
+}
+
 var errOut io.Writer = os.Stderr
 
 // progressOut is where the "still working" indicator is drawn. Kept apart from
@@ -732,7 +762,8 @@ func resolveSpecs(ctx context.Context, resolve func(context.Context, string, str
 	return resolved
 }
 
-// reportAndForward blocks (ErrBlocked) if sbom carries malware, else execs the
+// reportAndForward blocks (ErrBlocked) if sbom carries malware, refuses
+// (ErrTooLarge) a package too large to verify, else execs the
 // real manager with the original args. coverage, when set, says what the
 // verdict covered ("1 requested + 64 dependencies").
 func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbom.SBOM, coverage string) error {
@@ -756,8 +787,16 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 		for _, msg := range summary.Failing {
 			fmt.Fprintln(errOut, profile.Red("Error: "+msg))
 		}
+		for _, msg := range scan.TooLargeReports(sbom) {
+			fmt.Fprintln(errOut, profile.Red("Error: WARNING: "+msg))
+		}
 		fmt.Fprintf(errOut, "ossprey: blocked `%s %s`\n", m.Bin, strings.Join(opts.Args, " "))
 		return ErrBlocked
+	}
+	// Ahead of every clean or unchecked outcome below: a package too large to
+	// verify is refused, never forwarded as clean or as "unchecked".
+	if ReportTooLarge(errOut, sbom, strings.TrimSpace(m.Bin+" "+strings.Join(opts.Args, " "))) {
+		return ErrTooLarge
 	}
 	// Both messages sit after the malware check, never in front of it: gating the
 	// block on a component count would forward an SBOM that carried a verdict but
@@ -795,6 +834,11 @@ func reportAndForward(ctx context.Context, m *Manager, opts Options, sbom *ossbo
 // the failing floor it says so: quiet mode hides that finding's note, and a
 // bare "no malware found" would deny a finding the scan made.
 func CleanVerdict(sbom *ossbom.SBOM, informational int, coverage string) (string, bool) {
+	// Callers refuse a too-large package before asking; this is the backstop
+	// that keeps one from ever reading as clean.
+	if len(sbom.TooLarge()) > 0 {
+		return "", false
+	}
 	n := len(sbom.Components)
 	scanned := n - sbom.Unscanned()
 	if n == 0 || scanned <= 0 {

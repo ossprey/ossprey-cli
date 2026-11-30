@@ -95,7 +95,8 @@ func progressTo() io.Writer {
 
 // Run checks the repository a clone/pull fetches, then execs the real git.
 // Everything else (and any repo that is not public on GitHub) passes through.
-// Returns forward.ErrBlocked on malware or *exec.ExitError from git.
+// Returns forward.ErrBlocked on malware, forward.ErrTooLarge when the repo was
+// too large to verify, or *exec.ExitError from git.
 func Run(ctx context.Context, opts Options) error {
 	forwardTo := func() error {
 		flushWarnings(ctx)
@@ -152,7 +153,8 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 // report blocks git (forward.ErrBlocked) with the full malware report if sbom
-// carries a failing finding, else execs the real git.
+// carries a failing finding, refuses it (forward.ErrTooLarge) when the repo was
+// too large to verify, else execs the real git.
 func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) error {
 	flushWarnings(ctx)
 	summary, hasMalware := scan.MalwareReports(sbom, severity.FailingFloor)
@@ -169,6 +171,11 @@ func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) err
 		}
 		fmt.Fprintf(errOut, "ossprey: blocked `git %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
+	}
+	// A verdict the platform reached, so it fails closed even though git's
+	// lookup errors fail open: a repo padded past the size limit is an evasion.
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("git "+strings.Join(opts.Args, " "))) {
+		return forward.ErrTooLarge
 	}
 	if len(sbom.Components) > 0 && sbom.Unscanned() >= len(sbom.Components) {
 		// Submitted, but the platform did not check it (not found, unsupported,

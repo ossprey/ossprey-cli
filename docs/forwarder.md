@@ -361,6 +361,19 @@ alert box, an `Error: WARNING:` line per finding, and a blocked line naming
 the command (see [Output](output.md)) — and an exit code of `1`. The real
 manager never starts.
 
+A package the platform could not verify because it is over the size limit is
+refused too, fail closed, since padding a package past the limit is a way to
+dodge the check. You get one line per package and a blocked line, not the
+malware box, and an exit code of `2`; the real manager never starts:
+
+```console
+$ npm install huge@1.0.0
+Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware
+ossprey: blocked `npm install huge@1.0.0`: a package too large to verify was not installed
+```
+
+A passive install (watchdog or monitor) still blocks nothing.
+
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive
 `scan posted`), what is being scanned, collected warnings (packages that could not be resolved, trusted packages

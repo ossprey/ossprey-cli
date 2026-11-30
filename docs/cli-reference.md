@@ -29,7 +29,14 @@ To have the forwarders run without typing `ossprey` every time, see
   scan skipped by the API (e.g. quota exhausted)
 - `1` — malware found, and nothing else
 - `2` — the scan itself failed (bad path, catalog error, API/network error,
-  missing key, bad flag), or ossprey crashed
+  missing key, bad flag), a package was too large for the platform to verify,
+  or ossprey crashed
+
+A package over the platform's size limit could not be checked for malware,
+and because a package can be padded past that limit on purpose, it fails the
+run rather than passing as unchecked. Each one gets an `Error: WARNING: <pkg>:<ver>
+(<ecosystem>) is too large for Ossprey to verify and was not checked for malware`
+line. When malware is found in the same run, the exit is `1`.
 
 A finding below the failing floor is reported as a `Note:` line and does not
 fail the scan. The default floor is `Info`, the bottom of the scale, so nothing
@@ -143,7 +150,8 @@ check exits `0` with `unscanned` set, as other ecosystems do.
 | `--dry-run-safe` | Skip the API; report an empty vulnerability list. |
 | `--dry-run-malicious` | Skip the API; inject a test finding against the first package. |
 
-Exit codes match `scan`: `1` on a malware verdict, `2` on error, `0` otherwise
+Exit codes match `scan`: `1` on a malware verdict, `2` on error or a package
+too large to verify, `0` otherwise
 (an `Info` finding is reported but does not fail).
 
 `check` ignores [trusted sources](trust.md): a package you name is checked.

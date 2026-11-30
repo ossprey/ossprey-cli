@@ -39,6 +39,8 @@ with `ossprey shim uninstall --managers git`.
 ## Failure posture
 
 - **Malware → blocked**, exit 1, git never runs.
+- **Too large to verify → blocked**, exit 2, git never runs. A repo over the
+  platform's size limit fails closed, since padding past it is an evasion.
 - **Fails open** on a GitHub lookup error, rate limit (60 unauthenticated
   lookups/hour) or Ossprey API error: a warning, then git runs.
 - Watchdog/monitor shims submit passively after git runs and never block.

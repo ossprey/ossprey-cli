@@ -30,6 +30,13 @@ type report struct {
 		Name     string `json:"name"`
 		Severity string `json:"severity"`
 	} `json:"informational"`
+	// TooLarge is set with verdict "too_large" (or beside "malware"): packages
+	// over the platform's size limit, which fail the run.
+	TooLarge []struct {
+		Purl    string `json:"purl"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"too_large"`
 }
 
 func readReport(t *testing.T, path string) report {

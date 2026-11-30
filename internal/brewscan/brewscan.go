@@ -96,7 +96,8 @@ func progressTo() io.Writer {
 }
 
 // Run checks the formulae an install fetches, then execs the real brew.
-// Returns forward.ErrBlocked on malware or *exec.ExitError from brew.
+// Returns forward.ErrBlocked on malware, forward.ErrTooLarge when a source was
+// too large to verify, or *exec.ExitError from brew.
 func Run(ctx context.Context, opts Options) error {
 	forwardTo := func() error {
 		flushWarnings(ctx)
@@ -183,6 +184,9 @@ func report(ctx context.Context, opts Options, sbom *ossbom.SBOM) error {
 		}
 		fmt.Fprintf(errOut, "ossprey: blocked `brew %s`\n", strings.Join(opts.Args, " "))
 		return forward.ErrBlocked
+	}
+	if forward.ReportTooLarge(errOut, sbom, strings.TrimSpace("brew "+strings.Join(opts.Args, " "))) {
+		return forward.ErrTooLarge
 	}
 	// Printed even when quiet, like the package forwarders' clean line; a
 	// check the platform scanned none of gets no verdict.

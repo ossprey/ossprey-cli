@@ -431,8 +431,13 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string) error {
 		return err
 	}
 
-	if reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor)) {
+	hasMalware := reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
+	tooLarge := reportTooLarge(sbom)
+	if hasMalware {
 		os.Exit(1)
+	}
+	if tooLarge != nil {
+		return tooLarge
 	}
 	fmt.Println("No malware found. See your scans at https://dashboard.ossprey.com")
 	return nil

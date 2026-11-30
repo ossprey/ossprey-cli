@@ -194,6 +194,27 @@ func MalwareReports(sbom *ossbom.SBOM, floor severity.Level) (MalwareSummary, bo
 	return summary, len(summary.Failing) > 0
 }
 
+// TooLargeReports renders one line per package the platform could not verify
+// because it is over the analysis size limit (ossbom.FindingTooLarge). Every
+// gate that reads a verdict fails closed on a non-empty result: an attacker
+// can pad a package past the limit, so "too large" must never pass as clean.
+func TooLargeReports(sbom *ossbom.SBOM) []string {
+	var lines []string
+	for _, f := range sbom.TooLarge() {
+		eco, name, version := parsePurl(f.Purl)
+		eco, name, version = apitext.OneLine(eco), apitext.OneLine(name), apitext.OneLine(version)
+		id := name
+		if version != "" {
+			id += ":" + version
+		}
+		if eco != "" {
+			id += " (" + eco + ")"
+		}
+		lines = append(lines, fmt.Sprintf("%s is too large for Ossprey to verify and was not checked for malware", id))
+	}
+	return lines
+}
+
 // parsePurl splits a PURL like "pkg:pypi/foo@1.2.3" into its ecosystem, name
 // and version. Any part the string doesn't carry comes back empty.
 //

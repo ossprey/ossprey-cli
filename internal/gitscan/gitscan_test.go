@@ -232,3 +232,28 @@ func TestRun_PassiveSubmitsAfterGit(t *testing.T) {
 		t.Errorf("order = %v, submitOnly = %v", order, c.checks[0].SubmitOnly)
 	}
 }
+
+// A repo too large to verify is refused: unlike a GitHub lookup error, this
+// is a verdict the platform reached, and padding past the limit is an evasion.
+func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
+	fakeGitHub(t)
+	c := stub(t, false)
+	inner := checkFn
+	checkFn = func(ctx context.Context, o check.Options) (*ossbom.SBOM, error) {
+		sbom, err := inner(ctx, o)
+		for _, comp := range sbom.Components {
+			sbom.Findings = append(sbom.Findings, ossbom.Finding{Purl: comp.Purl(), Type: ossbom.FindingTooLarge})
+		}
+		return sbom, err
+	}
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
+	if !errors.Is(err, forward.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if len(c.execs) != 0 || len(c.handoffs) != 0 {
+		t.Errorf("git ran on a repo too large to verify: execs=%v handoffs=%v", c.execs, c.handoffs)
+	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "too large for Ossprey to verify") || strings.Contains(out, "no malware found") {
+		t.Errorf("output:\n%s", out)
+	}
+}

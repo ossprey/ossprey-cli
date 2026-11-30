@@ -349,8 +349,13 @@ func newScanCmd() *cobra.Command {
 				return err
 			}
 
-			if reportMalware(sbom, floor) {
+			hasMalware := reportMalware(sbom, floor)
+			tooLarge := reportTooLarge(sbom)
+			if hasMalware {
 				os.Exit(1)
+			}
+			if tooLarge != nil {
+				return tooLarge
 			}
 
 			fmt.Println(noMalwareLine(sbom))
@@ -494,8 +499,13 @@ func newCheckCmd() *cobra.Command {
 				return err
 			}
 
-			if reportMalware(sbom, floor) {
+			hasMalware := reportMalware(sbom, floor)
+			tooLarge := reportTooLarge(sbom)
+			if hasMalware {
 				os.Exit(1)
+			}
+			if tooLarge != nil {
+				return tooLarge
 			}
 
 			fmt.Println(noMalwareLine(sbom))
@@ -613,14 +623,17 @@ func newBrewCmd() *cobra.Command {
 	}
 }
 
-// forwardResult maps a wrapper's error to its exit: 1 on malware, the real
-// tool's own code when it failed.
+// forwardResult maps a wrapper's error to its exit: 1 on malware, 2 on a
+// package too large to verify, the real tool's own code when it failed.
 func forwardResult(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, forward.ErrBlocked):
 		os.Exit(1)
+	case errors.Is(err, forward.ErrTooLarge):
+		// Not 1: that is malware alone. The refusal is already printed.
+		os.Exit(2)
 	default:
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -679,6 +692,36 @@ func reportMalware(sbom *ossbom.SBOM, floor severity.Level) bool {
 		fmt.Fprintln(verdictOut, "Note: "+msg)
 	}
 	return hasMalware
+}
+
+// errTooLarge fails a run in which the platform could not verify a package
+// because it is over the size limit. An error, so exit 2 and not 1: exit 1
+// means malware and nothing else, and this is "could not verify", the same
+// class as a scan that errored. It is never exit 0, because an attacker can
+// pad a package past the limit, so passing it would be an evasion.
+type errTooLarge struct{ n int }
+
+func (e errTooLarge) Error() string {
+	if e.n == 1 {
+		return "1 package is too large for Ossprey to verify; failing closed"
+	}
+	return fmt.Sprintf("%d packages are too large for Ossprey to verify; failing closed", e.n)
+}
+
+// reportTooLarge prints one "Error: ..." line per package too large to verify
+// and returns errTooLarge when there is any, nil otherwise. Printed beside a
+// malware verdict too, so the user sees everything that was not verified;
+// the caller decides the exit, and malware's exit 1 wins.
+func reportTooLarge(sbom *ossbom.SBOM) error {
+	lines := scan.TooLargeReports(sbom)
+	if len(lines) == 0 {
+		return nil
+	}
+	profile := ansi.Detect(verdictOut)
+	for _, msg := range lines {
+		fmt.Fprintln(verdictOut, profile.Red("Error: WARNING: "+msg))
+	}
+	return errTooLarge{n: len(lines)}
 }
 
 // parseFloorOverride reads the per-run floor from --fail-on, or Unknown when this

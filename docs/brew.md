@@ -62,6 +62,8 @@ A plain `ossprey shim install` keeps an installed brew shim. Remove it with
 ## Failure posture
 
 - **Malware → blocked**, exit 1, brew never runs.
+- **Too large to verify → blocked**, exit 2, brew never runs. A source over
+  the platform's size limit fails closed, since padding past it is an evasion.
 - **Fails open** on a Homebrew API or Ossprey API error: a warning, then brew runs.
 - Watchdog/monitor shims submit passively after brew runs and never block.
 - `OSSPREY_SHIM_BYPASS=1 brew install x` skips the check for one command.

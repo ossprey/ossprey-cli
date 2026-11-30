@@ -1,0 +1,104 @@
+package forward
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/ossprey/ossprey-cli/internal/check"
+	"github.com/ossprey/ossprey-cli/internal/ossbom"
+)
+
+func tooLargeSBOM(withMalware bool) func(context.Context, check.Options) (*ossbom.SBOM, error) {
+	return func(context.Context, check.Options) (*ossbom.SBOM, error) {
+		s := ossbom.New(ossbom.Environment{})
+		s.AddComponent(ossbom.Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+		s.AddComponent(ossbom.Component{Name: "fine", Version: "1.0.0", Type: "npm"})
+		s.Findings = []ossbom.Finding{{Purl: "pkg:npm/huge@1.0.0", Type: ossbom.FindingTooLarge}}
+		if withMalware {
+			s.AddVulnerability(ossbom.NewMalwareVulnerability("V1", "pkg:npm/fine@1.0.0", "bad"))
+		}
+		return s, nil
+	}
+}
+
+// A package too large to verify is refused, fail closed: padding past the
+// size limit must not be a way around the check. It is not the malware report,
+// and never the clean or "unchecked" line.
+func TestRun_TooLargeRefusesTheInstall(t *testing.T) {
+	ex := &stubExec{}
+	swap(t, ex.fn, tooLargeSBOM(false))
+
+	out, err := quietOutput(t, context.Background(), Options{
+		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"},
+	})
+	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrBlocked) {
+		t.Fatalf("err: got %v, want ErrTooLarge alone", err)
+	}
+	if ex.called {
+		t.Fatal("a refused install must not run the manager")
+	}
+	for _, want := range []string{
+		"Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify",
+		"ossprey: blocked `npm install huge@1.0.0 fine@1.0.0`: a package too large to verify was not installed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	for _, never := range []string{"no malware found", "MALWARE", "malicious", "forwarding"} {
+		if strings.Contains(out, never) {
+			t.Errorf("must not print %q:\n%s", never, out)
+		}
+	}
+}
+
+// Malware wins when both are present, so the exit stays the malware one, and
+// the too-large package is still named.
+func TestRun_MalwareAndTooLargeBlocksAsMalware(t *testing.T) {
+	ex := &stubExec{}
+	swap(t, ex.fn, tooLargeSBOM(true))
+
+	out, err := quietOutput(t, context.Background(), Options{
+		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"},
+	})
+	if !errors.Is(err, ErrBlocked) {
+		t.Fatalf("err: got %v, want ErrBlocked", err)
+	}
+	if ex.called {
+		t.Fatal("a blocked install must not run the manager")
+	}
+	for _, want := range []string{"contains malware", "huge:1.0.0 (npm) is too large"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// A too-large package on a bare install, where every other component went
+// unchecked, still refuses rather than taking the "checked none" path.
+func TestRun_TooLargeOnAManifestInstallIsNotUnchecked(t *testing.T) {
+	ex := &stubExec{}
+	swap(t, ex.fn, cleanSBOM)
+	swapScan(t, func(context.Context, scanRequest) (*ossbom.SBOM, error) {
+		s := ossbom.New(ossbom.Environment{})
+		s.AddComponent(ossbom.Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+		s.Findings = []ossbom.Finding{{Purl: "pkg:npm/huge@1.0.0", Type: ossbom.FindingTooLarge}}
+		return s, nil
+	})
+	if _, err := quietOutput(t, context.Background(), Options{Bin: "npm", Args: []string{"install"}}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err: got %v, want ErrTooLarge", err)
+	}
+	if ex.called {
+		t.Fatal("a refused install must not run the manager")
+	}
+}
+
+// The backstop: no caller can word a too-large SBOM as clean.
+func TestCleanVerdictRefusesTooLarge(t *testing.T) {
+	s, _ := tooLargeSBOM(false)(context.Background(), check.Options{})
+	if v, ok := CleanVerdict(s, 0, ""); ok {
+		t.Errorf("CleanVerdict = %q, true; want no verdict", v)
+	}
+}
