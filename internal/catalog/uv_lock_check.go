@@ -189,6 +189,10 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 		return everything()
 	}
 	lockFloor := requiresPythonFloor(lock.RequiresPython)
+	if d.floor == "" && strings.TrimSpace(p.Project.RequiresPython) != "" {
+		// A range with no lower bound admits every Python uv can target, so the refresh starts at its lowest.
+		d.floor = lowestUVPython
+	}
 	if d.floor == "" {
 		d.floor = lockFloor
 	} else if lockFloor != "" && floorBelow(d.floor, lockFloor) {
@@ -383,6 +387,9 @@ func insideDir(dir, p string) bool {
 	rel, err := filepath.Rel(dir, p)
 	return err == nil && filepath.IsLocal(rel)
 }
+
+// lowestUVPython is the oldest Python uv pip compile --python-version accepts (uv 0.10.4 refuses 3.6).
+const lowestUVPython = "3.7"
 
 var exclusiveLower = regexp.MustCompile(`>\s*(\d)`)
 
@@ -754,6 +761,7 @@ func specKey(spec string) string {
 	clauses := strings.Split(strings.ToLower(spec), ",")
 	for i, c := range clauses {
 		m := specClause.FindStringSubmatch(c)
+		// ~= normalises like the rest, as uv compares it: ~=1.4 and ~=1.4.0 read as one requirement and uv sync installs the locked release (verified).
 		if m == nil || m[1] == "===" || strings.HasSuffix(m[2], ".*") {
 			continue
 		}

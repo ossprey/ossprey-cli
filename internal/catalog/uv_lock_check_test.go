@@ -297,6 +297,18 @@ dev = [{ name = "pytest" }`) + "\n",
 			want:      fresh,
 		},
 		{
+			name:      "requires-python with no lower bound, refreshed from the oldest Python uv targets",
+			pyproject: project + "requires-python = \"<3.11\"\ndependencies = [\"six\", \"tomli; python_version < '3.9'\"]\n",
+			lock:      "version = 1\nrequires-python = \">=3.9, <3.11\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n",
+			want:      want{project: true, floor: "3.7"},
+		},
+		{
+			name:      "compatible release respelled with a trailing zero, which uv reads as the same requirement",
+			pyproject: project + "dependencies = [\"six~=1.16.0\"]\n",
+			lock:      dist("    { name = \"six\", specifier = \"~=1.16\" },\n"),
+			want:      fresh,
+		},
+		{
 			name:      "requires-python above the lock's, as a workspace member narrows it",
 			pyproject: project + "requires-python = \">=3.11\"\ndependencies = [\"anyio>=4\"]\n",
 			lock:      dist("    { name = \"anyio\", specifier = \">=4\" },\n"),
