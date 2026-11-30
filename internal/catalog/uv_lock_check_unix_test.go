@@ -44,8 +44,13 @@ func TestUVExportNeverBuildsTheProject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Catalog: %v", err)
 			}
-			if out := warn.Drain(ctx); !strings.Contains(out, tc.warns) {
+			out := warn.Drain(ctx)
+			if !strings.Contains(out, tc.warns) {
 				t.Errorf("want a warning containing %q, got %q", tc.warns, out)
+			}
+			// syft reads the lock too, so only the absence of a resolve failure shows the export itself ran.
+			if strings.Contains(out, "could not resolve") {
+				t.Errorf("uv export failed: %q", out)
 			}
 			if _, err := os.Stat(marker); err == nil {
 				t.Fatal("the scan ran the project's build backend")
