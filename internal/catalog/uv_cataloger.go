@@ -96,6 +96,9 @@ func (c *UVCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pk
 	return out, nil, err
 }
 
+// maxRefreshParts bounds the resolves one stale lock may start, since a pyproject can declare any number of groups.
+const maxRefreshParts = 32
+
 // coverLockDrift adds what pyproject.toml declares that its uv.lock was not made from, since uv export --frozen reads only the lock; all treats every part as changed.
 func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkgs []pkg.Package, loc file.Location, all bool) []pkg.Package {
 	d := checkUVLock(dir, c.root, all)
@@ -149,6 +152,15 @@ func (c *UVCataloger) coverLockDrift(ctx context.Context, cache, dir string, pkg
 		})
 	}
 	// One resolve per part, so parts the project declares in conflict, or one that fails, cost only their own coverage.
+	if n := len(d.extras) + len(d.groups); n > maxRefreshParts {
+		warn.Add(ctx, warn.Entry{
+			Class: "uv:stale-lock-parts",
+			One:   fmt.Sprintf("uv: %s is older than pyproject.toml in %d extras and groups, more than are resolved one by one, so only the lock covers them (run uv lock)", lock, n),
+			Many:  "uv: %d uv.lock files are out of date in more extras and groups than are resolved one by one, so only the locks cover them (OSSPREY_VERBOSE=1 lists them)",
+			Item:  lock,
+		})
+		d.extras, d.groups = nil, nil
+	}
 	type part struct{ kind, name string }
 	var parts []part
 	if d.project {

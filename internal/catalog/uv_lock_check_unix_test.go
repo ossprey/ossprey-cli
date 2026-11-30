@@ -42,7 +42,7 @@ func TestUVLockDriftIsResolvedWithoutBuilding(t *testing.T) {
 			want: []string{"from-export"}},
 		{name: "dependency added since the lock", pyproject: project + "dependencies = [\"six\", \"idna\"]\n[dependency-groups]\ndev = [\"pytest\"]\n",
 			want:     []string{"from-compile", "from-export"},
-			compiles: [][]string{{"--no-build", "--no-python-downloads", "--python-version 3.9", "pyproject.toml"}}},
+			compiles: [][]string{{"--no-build", "--no-python-downloads", "--python-version 3.6", "pyproject.toml"}}},
 		{name: "group entry added since the lock", pyproject: project + "requires-python = \">=3.10\"\ndependencies = [\"six\"]\n[dependency-groups]\ndev = [\"pytest\", \"mypy\"]\n",
 			want:     []string{"from-export", "from-group"},
 			compiles: [][]string{{"--no-build", "--python-version 3.10", "--group", "pyproject.toml:dev"}}},
@@ -362,7 +362,7 @@ func TestUVLockDriftFloorFallsBackForAnOlderUV(t *testing.T) {
 			t.Setenv("OSSPREY_TEST_UV_REFUSE", tc.refuse)
 			writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
 				"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\n"+
-				"[ \"$OSSPREY_TEST_UV_REFUSE\" = fail ] && [ \"$1\" = pip ] && { echo 'error: No solution found when resolving dependencies' >&2; exit 1; }\n"+
+				"if [ \"$OSSPREY_TEST_UV_REFUSE\" = fail ] && [ \"$1\" = pip ]; then for a; do last=$a; done; echo \"error: Failed to parse \\`$last\\`\" >&2; exit 1; fi\n"+
 				"if [ -n \"$OSSPREY_TEST_UV_REFUSE\" ]; then case \"$*\" in *\"--python-version $OSSPREY_TEST_UV_REFUSE\"*) echo \"error: Invalid version request: Python <3.7 is not supported but $OSSPREY_TEST_UV_REFUSE was requested.\" >&2; exit 2;; esac; fi\n"+
 				"echo 'from-compile==1.0.0'\n")
 			t.Setenv("PATH", bin)
@@ -433,5 +433,35 @@ func TestUVLockDriftNeverBuildsTheProjectAGroupNames(t *testing.T) {
 	}
 	if !strings.Contains(out, `dependency group "dev" names the project itself`) {
 		t.Errorf("no warning for the group left unresolved: %q", out)
+	}
+}
+
+// A stale lock in more extras and groups than are resolved one by one gets a warning for them, and its dependencies still resolve.
+func TestUVLockDriftBoundsTheResolvesItStarts(t *testing.T) {
+	bin := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OSSPREY_TEST_UV_ARGS", argsFile)
+	writeScript(t, bin, "uv", "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'uv 0.5.0'; exit 0; }\n"+
+		"echo \"$*\" >> \"$OSSPREY_TEST_UV_ARGS\"\n[ \"$1\" = export ] && { echo 'from-export==1.0.0'; exit 0; }\necho 'from-compile==1.0.0'\n")
+	t.Setenv("PATH", bin)
+	var groups strings.Builder
+	groups.WriteString("[dependency-groups]\n")
+	for i := 0; i <= maxRefreshParts; i++ {
+		fmt.Fprintf(&groups, "g%d = [\"pkg%d\"]\n", i, i)
+	}
+	dir := t.TempDir()
+	writeFile(t, dir, "pyproject.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"six\", \"idna\"]\n\n"+groups.String())
+	writeFile(t, dir, "uv.lock", rootLock("[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n"))
+	ctx := warn.NewContext(context.Background(), false)
+	if _, err := Catalog(ctx, dir, Options{SkipVersionLookup: true}); err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	out := warn.Drain(ctx)
+	data, _ := os.ReadFile(argsFile)
+	if n := strings.Count(string(data), "pip compile"); n != 1 || strings.Contains(string(data), "--group") {
+		t.Errorf("want only the dependencies resolved, got %d resolves: %q", n, data)
+	}
+	if !strings.Contains(out, fmt.Sprintf("in %d extras and groups, more than are resolved one by one", maxRefreshParts+1)) {
+		t.Errorf("no warning for the parts left unresolved: %q", out)
 	}
 }

@@ -168,8 +168,9 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 		constraints: p.Tool.UV.ConstraintDependencies,
 		buildable:   buildable(&p),
 	}
-	if d.floor == "" && strings.TrimSpace(p.Project.RequiresPython) != "" {
-		// A range with no lower bound admits every Python uv can target, so the refresh starts at its lowest.
+	declared := strings.TrimSpace(p.Project.RequiresPython) != ""
+	if d.floor == "" {
+		// A range with no lower bound admits every Python uv can target, and with none at all uv takes whichever Python runs it, so the refresh starts at the lowest.
 		d.floor, d.unbounded = lowestUVPythons[0], true
 	}
 	hasProject := p.Project.Name != "" || len(p.Project.Dependencies) > 0 || len(p.Project.Dynamic) > 0
@@ -193,11 +194,8 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 	if _, err := toml.Decode(string(lockData), &lock); err != nil {
 		return everything()
 	}
-	lockFloor := requiresPythonFloor(lock.RequiresPython)
-	if d.floor == "" {
-		d.floor = lockFloor
-	} else if lockFloor != "" && floorBelow(d.floor, lockFloor) {
-		// A lowered floor lets uv pick releases for Pythons the lock never resolved.
+	// A lowered floor lets uv pick releases for Pythons the lock never resolved; with no requires-python the lock's floor is only the Python that wrote it.
+	if lockFloor := requiresPythonFloor(lock.RequiresPython); declared && lockFloor != "" && floorBelow(d.floor, lockFloor) {
 		return everything()
 	}
 	if all {
@@ -247,6 +245,11 @@ func checkUVLock(dir, root string, all bool) uvDrift {
 		groupPython[canonicalPackageName(g)] = t.RequiresPython != ""
 	}
 	for g, reqs := range groups {
+		if reqs == nil {
+			// An include cycle uv refuses to read; resolving it lets uv say so.
+			d.groups = append(d.groups, g)
+			continue
+		}
 		section := "group:" + canonicalPackageName(g)
 		// A group's own requires-python reaches the lock as a marker uv writes on each of its requirements.
 		if missingReqs(reqs, byGroup[canonicalPackageName(g)], src, section, groupPython[canonicalPackageName(g)]) {
@@ -392,7 +395,8 @@ func insideDir(dir, p string) bool {
 // lowestUVPythons are the oldest Pythons uv pip compile --python-version may accept, oldest first: uv 0.10.12 added 3.6, which 0.10.4 refuses.
 var lowestUVPythons = []string{"3.6", "3.7"}
 
-var uvRefusedPython = regexp.MustCompile(`Python <[0-9.]+ is not supported but ([0-9.]+) was requested`)
+// uvRefusedPython is uv's whole refusal line, so a path or other text that merely contains its words never matches.
+var uvRefusedPython = regexp.MustCompile(`^\s*(?:error: )?Invalid version request: Python <[0-9.]+ is not supported but ([0-9.]+) was requested\.?\s*$`)
 
 // refusedPython reports whether uv's own output says it cannot target floor, which no other failure, or a path in the error, can mimic.
 func refusedPython(err error, floor string) bool {
@@ -494,41 +498,71 @@ func selfReference(name string, groups map[string][]string) (string, []string) {
 	return nameKey(name, extras), slices.Compact(in)
 }
 
-// pyprojectGroups is each dependency group's requirements with its include-group entries expanded, as uv records them, and tool.uv.dev-dependencies under "dev" as uv merges them.
+// pyprojectGroups is each dependency group's requirements with its include-group entries expanded, as uv records them, and tool.uv.dev-dependencies under "dev" as uv merges them; a group in an include cycle, which uv refuses, maps to nil.
 func pyprojectGroups(p *uvProject) map[string][]string {
 	byName := map[string]string{}
 	for g := range p.DependencyGroups {
 		byName[canonicalPackageName(g)] = g
 	}
-	var expand func(g string, seen map[string]bool) []string
-	expand = func(g string, seen map[string]bool) []string {
-		if seen[g] {
+	// Each group is expanded once and reused, so groups including one another cost their size, not its cube.
+	done := map[string][]string{}
+	cyclic := map[string]bool{}
+	visiting := map[string]bool{}
+	var expand func(g string) []string
+	expand = func(g string) []string {
+		if r, ok := done[g]; ok {
+			return r
+		}
+		if visiting[g] {
+			cyclic[g] = true
 			return nil
 		}
-		seen[g] = true
+		visiting[g] = true
+		seen := map[string]bool{}
 		reqs := []string{}
+		add := func(r string) {
+			if !seen[r] {
+				seen[r] = true
+				reqs = append(reqs, r)
+			}
+		}
 		for _, e := range p.DependencyGroups[g] {
 			switch v := e.(type) {
 			case string:
-				reqs = append(reqs, v)
+				add(v)
 			case map[string]any:
 				if inc, ok := v["include-group"].(string); ok {
-					reqs = append(reqs, expand(byName[canonicalPackageName(inc)], seen)...)
+					target := byName[canonicalPackageName(inc)]
+					for _, r := range expand(target) {
+						add(r)
+					}
+					if cyclic[target] {
+						cyclic[g] = true
+					}
 				}
 			}
 		}
+		visiting[g] = false
+		done[g] = reqs
 		return reqs
 	}
 	groups := map[string][]string{}
 	for g := range p.DependencyGroups {
-		groups[g] = expand(g, map[string]bool{})
+		groups[g] = expand(g)
+	}
+	for g := range cyclic {
+		if _, ok := groups[g]; ok {
+			groups[g] = nil
+		}
 	}
 	if len(p.Tool.UV.DevDependencies) > 0 {
 		dev := "dev"
 		if g, ok := byName["dev"]; ok {
 			dev = g
 		}
-		groups[dev] = append(groups[dev], p.Tool.UV.DevDependencies...)
+		if groups[dev] != nil || !cyclic[dev] {
+			groups[dev] = append(groups[dev], p.Tool.UV.DevDependencies...)
+		}
 	}
 	return groups
 }

@@ -1,11 +1,13 @@
 package catalog
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rootLock is a uv.lock whose project at "." was made from meta, its [package.metadata] tables.
@@ -24,8 +26,8 @@ func TestCheckUVLock(t *testing.T) {
 		extras, groups   []string
 		floor            string
 	}
-	fresh := want{floor: "3.9"}
-	stale := want{project: true, floor: "3.9"}
+	fresh := want{floor: "3.6"}
+	stale := want{project: true, floor: "3.6"}
 	tests := []struct {
 		name, pyproject, lock string
 		want                  want
@@ -98,7 +100,7 @@ func TestCheckUVLock(t *testing.T) {
 
 [package.metadata.requires-dev]
 dev = [{ name = "app", extras = ["test"] }`) + "\n",
-			want: want{extras: []string{"test"}, floor: "3.9"},
+			want: want{extras: []string{"test"}, floor: "3.6"},
 		},
 		{
 			name:      "dependency moved from an extra to the main list",
@@ -206,48 +208,49 @@ dev = [{ name = "idna", url = "https://files.example/idna-3.10-py3-none-any.whl"
 			name:      "include-group added since the lock",
 			pyproject: project + "[dependency-groups]\ndev = [\"six\", {include-group = \"lint\"}]\nlint = [\"idna\"]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"six\" }]\nlint = [{ name = \"idna\" }]\n"),
-			want:      want{groups: []string{"dev"}, floor: "3.9"},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
-			name:      "include-group cycle",
+			name:      "include-group cycle, which uv refuses, read as stale so uv says so",
 			pyproject: project + "[dependency-groups]\na = [\"six\", {include-group = \"b\"}]\nb = [\"idna\", {include-group = \"a\"}]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\na = [{ name = \"idna\" }, { name = \"six\" }]\nb = [{ name = \"idna\" }, { name = \"six\" }]\n"),
-			want:      fresh,
+			want:      want{groups: []string{"a", "b"}, floor: "3.6"},
 		},
 		{
 			name:      "group entry added since the lock",
 			pyproject: project + "[dependency-groups]\ndev = [\"pytest\", \"mypy\"]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"pytest\" }]\n"),
-			want:      want{groups: []string{"dev"}, floor: "3.9"},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "extra added to a group entry",
 			pyproject: project + "[dependency-groups]\ndev = [\"coverage[toml]\"]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"coverage\" }]\n"),
-			want:      want{groups: []string{"dev"}, floor: "3.9"},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "group marker removed that kept the package out of the lock",
 			pyproject: project + "[dependency-groups]\ndev = [\"requests\"]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"requests\", marker = \"python_full_version < '3'\" }]\n"),
-			want:      want{groups: []string{"dev"}, floor: "3.9"},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "legacy dev-dependency added since the lock",
 			pyproject: project + "[tool.uv]\ndev-dependencies = [\"mypy\", \"black\"]\n",
 			lock:      rootLock("[package.metadata]\n\n[package.metadata.requires-dev]\ndev = [{ name = \"mypy\" }]\n"),
-			want:      want{groups: []string{"dev"}, floor: "3.9"},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "virtual workspace root as locked",
 			pyproject: "[tool.uv.workspace]\nmembers = [\"pkgs/*\"]\n\n[dependency-groups]\ndev = [\"pytest\"]\n",
 			lock:      "version = 1\n\n[manifest]\nmembers = [\"a\"]\n\n[manifest.dependency-groups]\ndev = [{ name = \"pytest\" }]\n",
+			want:      want{floor: "3.6"},
 		},
 		{
 			name:      "virtual workspace root with a group entry added",
 			pyproject: "[tool.uv.workspace]\nmembers = [\"pkgs/*\"]\n\n[dependency-groups]\ndev = [\"pytest\", \"evil\"]\n",
 			lock:      "version = 1\n\n[manifest]\nmembers = [\"a\"]\n\n[manifest.dependency-groups]\ndev = [{ name = \"pytest\" }]\n",
-			want:      want{groups: []string{"dev"}},
+			want:      want{groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "override added since the lock",
@@ -258,7 +261,7 @@ dev = [{ name = "idna", url = "https://files.example/idna-3.10-py3-none-any.whl"
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }`) + "\n",
-			want: want{project: true, extras: []string{"cli"}, groups: []string{"dev"}, floor: "3.9"},
+			want: want{project: true, extras: []string{"cli"}, groups: []string{"dev"}, floor: "3.6"},
 		},
 		{
 			name:      "override and constraint as locked",
@@ -318,7 +321,7 @@ dev = [{ name = "pytest" }`) + "\n",
 			name:      "dependencies computed by the build backend",
 			pyproject: project + "dynamic = [\"dependencies\"]\n",
 			lock:      dist("    { name = \"six\" },\n"),
-			want:      want{dynamic: true, floor: "3.9"},
+			want:      want{dynamic: true, floor: "3.6"},
 		},
 		{
 			name:      "URL with a ';' uv reads as part of it, pointing at another file",
@@ -392,8 +395,14 @@ dev = [{ name = "pytest" }`) + "\n",
 			lock:      dist("    { name = \"six\" },\n") + "\n[[package]]\nname = \"decoy\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"evil\" }, { name = \"six\" }]\n",
 			want:      stale,
 		},
-		{name: "project the lock does not hold", pyproject: project + "dependencies = [\"six\"]\n", lock: "version = 1\n", want: want{project: true}},
-		{name: "lock that does not parse", pyproject: project + "dependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true}},
+		{
+			name:      "no requires-python, with a lock written by a newer Python, which uv takes as its floor",
+			pyproject: project + "dependencies = [\"six\"]\n",
+			lock:      "version = 1\nrequires-python = \">=3.14\"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n\n[package.metadata]\nrequires-dist = [{ name = \"six\" }]\n",
+			want:      fresh,
+		},
+		{name: "project the lock does not hold", pyproject: project + "dependencies = [\"six\"]\n", lock: "version = 1\n", want: want{project: true, floor: "3.6"}},
+		{name: "lock that does not parse", pyproject: project + "dependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true, floor: "3.6"}},
 		{name: "lock that does not parse, for a range with no lower bound", pyproject: project + "requires-python = \"<3.11\"\ndependencies = [\"six\"]\n", lock: "[[[ not toml", want: want{project: true, floor: "3.6"}},
 	}
 	for _, tt := range tests {
@@ -557,5 +566,43 @@ func TestCheckUVLockLocalDependencyDrift(t *testing.T) {
 	}
 	if d := checkUVLock(app, top, false); len(d.localDrift) != 0 {
 		t.Errorf("a local dependency inside the scan was reported: %v", d.localDrift)
+	}
+}
+
+// Groups that include one another are expanded once each, so a crafted pyproject cannot make the comparison cubic; a chain still expands in full.
+func TestPyprojectGroupsExpandsEachGroupOnce(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("[dependency-groups]\n")
+	const n = 300
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "g%d = [\"pkg%d\"", i, i)
+		if i+1 < n {
+			fmt.Fprintf(&b, ", {include-group = \"g%d\"}", i+1)
+		}
+		b.WriteString("]\n")
+	}
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "m%d = [\"x%d\"", i, i)
+		for j := 0; j < n; j++ {
+			if j != i {
+				fmt.Fprintf(&b, ", {include-group = \"m%d\"}", j)
+			}
+		}
+		b.WriteString("]\n")
+	}
+	var p uvProject
+	if _, err := decodeTOML([]byte(b.String()), &p); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	groups := pyprojectGroups(&p)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("expanding %d groups took %s", 2*n, took)
+	}
+	if got := len(groups["g0"]); got != n {
+		t.Errorf("g0 expanded to %d requirements, want %d", got, n)
+	}
+	if groups["m0"] != nil {
+		t.Errorf("a group in an include cycle expanded to %d requirements, want nil", len(groups["m0"]))
 	}
 }
