@@ -95,6 +95,7 @@ a `verdict`, only when the scan actually reached one.
 | `OSSPREY_SHIM_DIR` | `--dir` | Where [shims](shims.md) are written. |
 | `OSSPREY_SHIM_BYPASS=1` | — | Skip the check for one shimmed command. |
 | `OSSPREY_PRECOMMIT_TIMEOUT` | — | Budget for the [pre-commit](precommit.md) lookup (default `10s`). |
+| `OSSPREY_ON_UNAVAILABLE` | `precommit --on-unavailable` | `block` (default), `warn` or `allow`: what the [pre-commit hook](precommit.md) does with a package the lookup could not check. |
 | `OSSPREY_CI_CACHE_SCAN_ONLY=1` | `--ci-cache-scan-only` | The original spelling of `--passive`; still works. |
 
 ## `scan`

@@ -212,13 +212,39 @@ const (
 // ParseTooLargePolicy reads a policy; empty is TooLargeBlock. Anything else is
 // an error, never a quiet fallback: a typo must not turn the gate off.
 func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
-	switch p := TooLargePolicy(strings.ToLower(strings.TrimSpace(s))); p {
+	return parsePolicy[TooLargePolicy](s, "a too-large")
+}
+
+// UnavailablePolicy is the user's response to a package the known-malware
+// lookup could not read data for (`unavailable` from /malware/check). Same
+// values and default as TooLargePolicy, set separately because the cause
+// differs: an outage on the platform's side, not a property of the package.
+type UnavailablePolicy string
+
+const (
+	// UnavailableBlock fails the run. The default: unchecked is not clean.
+	UnavailableBlock UnavailablePolicy = "block"
+	// UnavailableWarn prints each package as a warning and fails nothing.
+	UnavailableWarn UnavailablePolicy = "warn"
+	// UnavailableAllow treats the package as unchecked and says so only when verbose.
+	UnavailableAllow UnavailablePolicy = "allow"
+)
+
+// ParseUnavailablePolicy reads a policy; empty is UnavailableBlock. Anything
+// else is an error, as for ParseTooLargePolicy.
+func ParseUnavailablePolicy(s string) (UnavailablePolicy, error) {
+	return parsePolicy[UnavailablePolicy](s, "an unavailable")
+}
+
+// parsePolicy reads block, warn or allow (empty is block) into either policy type.
+func parsePolicy[P ~string](s, what string) (P, error) {
+	switch p := strings.ToLower(strings.TrimSpace(s)); p {
 	case "":
-		return TooLargeBlock, nil
-	case TooLargeBlock, TooLargeWarn, TooLargeAllow:
-		return p, nil
+		return "block", nil
+	case "block", "warn", "allow":
+		return P(p), nil
 	}
-	return "", fmt.Errorf("%q is not a too-large policy (want block, warn or allow)", s)
+	return "", fmt.Errorf("%q is not %s policy (want block, warn or allow)", s, what)
 }
 
 // TooLargeReports renders one line per package the platform could not verify

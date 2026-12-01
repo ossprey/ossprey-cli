@@ -25,7 +25,16 @@ const (
 	// no flags, so this is their only setting; scan, check and init take
 	// --on-too-large over it.
 	OnTooLargeEnv = "OSSPREY_ON_TOO_LARGE"
+
+	// OnUnavailableEnv says what to do with a package the known-malware lookup
+	// answered as unavailable (its data could not be read): block (the
+	// default), warn or allow. Read by the pre-commit hook, under its
+	// --on-unavailable.
+	OnUnavailableEnv = "OSSPREY_ON_UNAVAILABLE"
 )
+
+// OnUnavailable returns OSSPREY_ON_UNAVAILABLE as set, for scan.ParseUnavailablePolicy.
+func OnUnavailable() string { return os.Getenv(OnUnavailableEnv) }
 
 // OnTooLarge returns OSSPREY_ON_TOO_LARGE as set, for scan.ParseTooLargePolicy.
 func OnTooLarge() string { return os.Getenv(OnTooLargeEnv) }
