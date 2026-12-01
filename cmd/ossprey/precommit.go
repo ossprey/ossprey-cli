@@ -95,10 +95,10 @@ func hasPrecommitCredentials(apiKey string) bool {
 // — no API key or login session, network outage, endpoint not deployed, git
 // trouble — fails
 // OPEN with a one-line warning and exit 0. A scanner that can break `git
-// commit` gets ripped out (same convention as the PATH shims). The one
-// exception is a package the lookup answered as unavailable, which follows
-// the unavailable policy (block by default, exit 2), as a too-large package
-// follows --on-too-large elsewhere.
+// commit` gets ripped out (same convention as the PATH shims). A package the
+// lookup answered as unavailable follows the unavailable policy: warn by
+// default, or exit 2 under an opt-in block, as a too-large package follows
+// --on-too-large elsewhere.
 func newPrecommitCmd() *cobra.Command {
 	var (
 		apiURL        string
@@ -122,7 +122,8 @@ Exit codes:
      open so it can never break committing
   1  one or more staged packages are known-malicious
   2  a staged package could not be checked because Ossprey's known-malware
-     data was unavailable for it, under the default --on-unavailable block
+     data was unavailable for it, under --on-unavailable block (the default,
+     warn, lets the commit through)
 
 This hook grades at the compiled-in default floor, Info, so a known-malicious
 package blocks whatever its grade. Anything we cannot grade blocks too.`,
@@ -137,7 +138,7 @@ package blocks whatever its grade. Anything we cannot grade blocks too.`,
 
 	cmd.Flags().StringVar(&apiURL, "url", envOr("OSSPREY_API_URL", defaultAPIURL), "Ossprey API URL (or OSSPREY_API_URL env var)")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var)")
-	cmd.Flags().StringVar(&onUnavailable, "on-unavailable", "", "what a package the lookup could not check does: block (default), warn or allow (or "+env.OnUnavailableEnv+")")
+	cmd.Flags().StringVar(&onUnavailable, "on-unavailable", "", "what a package the lookup could not check does: warn (default), block or allow (or "+env.OnUnavailableEnv+")")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "report progress even when the commit is clean")
 
 	return cmd
@@ -230,8 +231,9 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 			fmt.Fprintf(w, "  %s: %s\n", describePurl(h.Purl, byPurl), apitext.OneLine(h.Reason))
 		}
 		fmt.Fprintln(w, "Remove the package(s) and re-stage, or bypass at your own risk with `git commit --no-verify`.")
-		// Malware wins the exit code; the packages left unchecked are still named.
-		reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose)
+		// Malware always blocks, whatever the unavailable policy; the packages
+		// left unchecked are named beside it under every policy, allow included.
+		reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, true)
 		return 1
 	}
 
@@ -250,7 +252,8 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 // worded for the policy (--on-unavailable, else OSSPREY_ON_UNAVAILABLE), and
 // returns 2 under block, 0 otherwise. The policy is read only when there is
 // something to report, so a typo never touches a commit the lookup answered
-// in full; an unreadable value is named and treated as block, never as allow.
+// in full; an unreadable value is named and treated as block, as an
+// unreadable --on-too-large is an error, never a quiet fallback.
 func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPurl map[string]staged, flag string, verbose bool) int {
 	if len(unavailable) == 0 {
 		return 0
@@ -286,7 +289,7 @@ func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPur
 }
 
 // resolveUnavailablePolicy reads --on-unavailable, else OSSPREY_ON_UNAVAILABLE,
-// else block, naming where an unreadable value came from.
+// else warn, naming where an unreadable value came from.
 func resolveUnavailablePolicy(flag string) (scan.UnavailablePolicy, error) {
 	if flag != "" {
 		p, err := scan.ParseUnavailablePolicy(flag)

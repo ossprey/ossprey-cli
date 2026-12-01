@@ -27,8 +27,8 @@ const (
 	OnTooLargeEnv = "OSSPREY_ON_TOO_LARGE"
 
 	// OnUnavailableEnv says what to do with a package the known-malware lookup
-	// answered as unavailable (its data could not be read): block (the
-	// default), warn or allow. Read by the pre-commit hook, under its
+	// answered as unavailable (its data could not be read): warn (the
+	// default), block or allow. Read by the pre-commit hook, under its
 	// --on-unavailable.
 	OnUnavailableEnv = "OSSPREY_ON_UNAVAILABLE"
 )

@@ -34,9 +34,10 @@ func TestPrecommitUnavailablePolicy(t *testing.T) {
 		code            int
 		want, wantNot   []string
 	}{
-		{name: "default blocks", code: 2,
-			want: []string{"commit blocked", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware: known-malware data could not be read", "OSSPREY_ON_UNAVAILABLE=warn"}},
-		{name: "env block", env: "block", code: 2, want: []string{"commit blocked"}},
+		{name: "default warns", code: 0,
+			want: []string{"ossprey: warning: rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware: known-malware data could not be read"}, wantNot: []string{"commit blocked"}},
+		{name: "env block", env: "block", code: 2,
+			want: []string{"commit blocked", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware", "OSSPREY_ON_UNAVAILABLE=warn"}},
 		{name: "env warn", env: "warn", code: 0,
 			want: []string{"ossprey: warning: rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware"}, wantNot: []string{"commit blocked"}},
 		{name: "allow is quiet", env: "allow", code: 0},
@@ -76,28 +77,34 @@ func TestPrecommitUnavailablePolicy(t *testing.T) {
 	}
 }
 
-func TestPrecommitMalwareWinsOverUnavailable(t *testing.T) {
-	t.Setenv("OSSPREY_ON_UNAVAILABLE", "")
-	stubPrecommit(t, twoStagedPackages(), answer(client.MalwareCheck{
-		Malicious:   []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}},
-		Unavailable: railsUnavailable,
-	}))
-	var out bytes.Buffer
-	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
-		t.Fatalf("exit = %d, want 1; output:\n%s", code, out.String())
-	}
-	for _, w := range []string{"known malicious package(s) staged", "evil-pkg@1.2.3", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware"} {
-		if !strings.Contains(out.String(), w) {
-			t.Errorf("output lacks %q:\n%s", w, out.String())
-		}
-	}
-}
-
 func TestPrecommitIgnoresAPolicyTypoWhenNothingIsUnavailable(t *testing.T) {
 	t.Setenv("OSSPREY_ON_UNAVAILABLE", "of")
 	stubPrecommit(t, twoStagedPackages(), answer(client.MalwareCheck{}))
 	var out bytes.Buffer
 	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 || out.Len() != 0 {
 		t.Errorf("exit = %d, output %q; want a silent 0", code, out.String())
+	}
+}
+
+// Malware always refuses the commit with exit 1, whatever the unavailable
+// policy, and names the unchecked packages beside it, allow included.
+func TestPrecommitMalwareBlocksUnderEveryUnavailablePolicy(t *testing.T) {
+	for _, policy := range []string{"", "warn", "allow", "block"} {
+		t.Run("policy="+policy, func(t *testing.T) {
+			t.Setenv("OSSPREY_ON_UNAVAILABLE", policy)
+			stubPrecommit(t, twoStagedPackages(), answer(client.MalwareCheck{
+				Malicious:   []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}},
+				Unavailable: railsUnavailable,
+			}))
+			var out bytes.Buffer
+			if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
+				t.Fatalf("exit = %d, want 1; output:\n%s", code, out.String())
+			}
+			for _, w := range []string{"commit blocked — known malicious package(s) staged", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware"} {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output lacks %q:\n%s", w, out.String())
+				}
+			}
+		})
 	}
 }

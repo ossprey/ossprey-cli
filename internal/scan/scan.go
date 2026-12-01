@@ -212,35 +212,36 @@ const (
 // ParseTooLargePolicy reads a policy; empty is TooLargeBlock. Anything else is
 // an error, never a quiet fallback: a typo must not turn the gate off.
 func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
-	return parsePolicy[TooLargePolicy](s, "a too-large")
+	return parsePolicy(s, TooLargeBlock, "a too-large")
 }
 
 // UnavailablePolicy is the user's response to a package the known-malware
 // lookup could not read data for (`unavailable` from /malware/check). Same
-// values and default as TooLargePolicy, set separately because the cause
-// differs: an outage on the platform's side, not a property of the package.
+// values as TooLargePolicy, set separately because the cause differs: an
+// outage on the platform's side, not a property of the package. So the
+// default is warn, as the pre-commit hook fails open on other outages.
 type UnavailablePolicy string
 
 const (
-	// UnavailableBlock fails the run. The default: unchecked is not clean.
+	// UnavailableBlock fails the run. Opt-in.
 	UnavailableBlock UnavailablePolicy = "block"
-	// UnavailableWarn prints each package as a warning and fails nothing.
+	// UnavailableWarn prints each package as a warning and fails nothing. The default.
 	UnavailableWarn UnavailablePolicy = "warn"
 	// UnavailableAllow treats the package as unchecked and says so only when verbose.
 	UnavailableAllow UnavailablePolicy = "allow"
 )
 
-// ParseUnavailablePolicy reads a policy; empty is UnavailableBlock. Anything
+// ParseUnavailablePolicy reads a policy; empty is UnavailableWarn. Anything
 // else is an error, as for ParseTooLargePolicy.
 func ParseUnavailablePolicy(s string) (UnavailablePolicy, error) {
-	return parsePolicy[UnavailablePolicy](s, "an unavailable")
+	return parsePolicy(s, UnavailableWarn, "an unavailable")
 }
 
-// parsePolicy reads block, warn or allow (empty is block) into either policy type.
-func parsePolicy[P ~string](s, what string) (P, error) {
+// parsePolicy reads block, warn or allow (empty is def) into either policy type.
+func parsePolicy[P ~string](s string, def P, what string) (P, error) {
 	switch p := strings.ToLower(strings.TrimSpace(s)); p {
 	case "":
-		return "block", nil
+		return def, nil
 	case "block", "warn", "allow":
 		return P(p), nil
 	}

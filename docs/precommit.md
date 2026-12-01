@@ -57,8 +57,9 @@ framework manage both.
   staged package is known-malicious. A hook that can break `git commit` gets
   ripped out, so this one can't. The lookup gets a 10s budget (enough to cover
   the API's cold start) and fails open past it — override with
-  `OSSPREY_PRECOMMIT_TIMEOUT` (a Go duration like `15s`). The one exception is
-  a package the lookup answers but could not check, below.
+  `OSSPREY_PRECOMMIT_TIMEOUT` (a Go duration like `15s`). A package the
+  lookup answers but could not check is warned about the same way unless you
+  opt in to blocking, below.
 - **A package the lookup could not check is not clean.** When Ossprey's
   known-malware data cannot be read for some packages while the rest of the
   request is answered, those packages come back as not checked, each with the
@@ -67,13 +68,16 @@ framework manage both.
 
   | Value | Effect |
   |-------|--------|
-  | `block` (default) | Block the commit with exit `2`, naming each package as `<pkg>@<ver> (<ecosystem>, from <file>) was not checked for malware: <reason>`. Retrying usually clears it. |
-  | `warn` | Print the same line as a warning and let the commit through. |
+  | `warn` (default) | Print `<pkg>@<ver> (<ecosystem>, from <file>) was not checked for malware: <reason>` as a warning and let the commit through, as the hook does for other outages. |
+  | `block` | Block the commit with exit `2`, naming each package the same way. Retrying usually clears it. |
   | `allow` | Let the commit through; the packages are named only with `-v`. |
 
-  A known-malicious package in the same commit still exits `1`, and the
-  packages that were not checked are named beside it. An unreadable value is
-  named and treated as `block`. It is read only when a package comes back not
+  The setting covers only packages that could not be checked. A
+  known-malicious package always blocks the commit with exit `1`, whatever
+  the setting, including when packages that were not checked come back in
+  the same answer; those are named beside it under every value, `allow`
+  included. An unreadable value is named and treated as `block`,
+  since a typo must not quietly turn a chosen gate off. It is read only when a package comes back not
   checked, so a typo never touches any other commit.
 - **Bypass when you must.** `git commit --no-verify` skips the hook for a
   single commit, at your own risk.

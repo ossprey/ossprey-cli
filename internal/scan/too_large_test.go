@@ -120,7 +120,7 @@ func TestParseTooLargePolicy(t *testing.T) {
 }
 
 func TestParseUnavailablePolicy(t *testing.T) {
-	for in, want := range map[string]UnavailablePolicy{"": UnavailableBlock, "block": UnavailableBlock, " Warn ": UnavailableWarn, "ALLOW": UnavailableAllow} {
+	for in, want := range map[string]UnavailablePolicy{"": UnavailableWarn, "block": UnavailableBlock, " Warn ": UnavailableWarn, "ALLOW": UnavailableAllow} {
 		if got, err := ParseUnavailablePolicy(in); err != nil || got != want {
 			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
 		}
