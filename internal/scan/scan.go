@@ -201,25 +201,52 @@ func MalwareReports(sbom *ossbom.SBOM, floor severity.Level) (MalwareSummary, bo
 type TooLargePolicy string
 
 const (
-	// TooLargeBlock fails the run or refuses the install. The default, because
-	// padding a package past the size limit is an attack.
+	// TooLargeBlock fails the run or refuses the install. Opt-in.
 	TooLargeBlock TooLargePolicy = "block"
-	// TooLargeWarn prints each package as a warning and fails nothing.
+	// TooLargeWarn prints each package as a warning and fails nothing. The
+	// default: only malware blocks unless the user opts into more.
 	TooLargeWarn TooLargePolicy = "warn"
 	// TooLargeAllow treats the package as unchecked, like an unsupported one.
 	TooLargeAllow TooLargePolicy = "allow"
 )
 
-// ParseTooLargePolicy reads a policy; empty is TooLargeBlock. Anything else is
-// an error, never a quiet fallback: a typo must not turn the gate off.
+// ParseTooLargePolicy reads a policy; empty is TooLargeWarn. Anything else is
+// an error, never a quiet fallback: a typo must not turn an opted-in gate off.
 func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
-	switch p := TooLargePolicy(strings.ToLower(strings.TrimSpace(s))); p {
+	return parsePolicy(s, TooLargeWarn, "a too-large")
+}
+
+// UnavailablePolicy is the user's response to a package the known-malware
+// lookup could not read data for (`unavailable` from /malware/check). Same
+// values and default (warn) as TooLargePolicy, set separately because the
+// cause differs: an outage on the platform's side, not a property of the
+// package.
+type UnavailablePolicy string
+
+const (
+	// UnavailableBlock fails the run. Opt-in.
+	UnavailableBlock UnavailablePolicy = "block"
+	// UnavailableWarn prints each package as a warning and fails nothing. The default.
+	UnavailableWarn UnavailablePolicy = "warn"
+	// UnavailableAllow treats the package as unchecked and says so only when verbose.
+	UnavailableAllow UnavailablePolicy = "allow"
+)
+
+// ParseUnavailablePolicy reads a policy; empty is UnavailableWarn. Anything
+// else is an error, as for ParseTooLargePolicy.
+func ParseUnavailablePolicy(s string) (UnavailablePolicy, error) {
+	return parsePolicy(s, UnavailableWarn, "an unavailable")
+}
+
+// parsePolicy reads block, warn or allow (empty is def) into either policy type.
+func parsePolicy[P ~string](s string, def P, what string) (P, error) {
+	switch p := strings.ToLower(strings.TrimSpace(s)); p {
 	case "":
-		return TooLargeBlock, nil
-	case TooLargeBlock, TooLargeWarn, TooLargeAllow:
-		return p, nil
+		return def, nil
+	case "block", "warn", "allow":
+		return P(p), nil
 	}
-	return "", fmt.Errorf("%q is not a too-large policy (want block, warn or allow)", s)
+	return "", fmt.Errorf("%q is not %s policy (want block, warn or allow)", s, what)
 }
 
 // UnverifiedReports renders one line per package the platform could not

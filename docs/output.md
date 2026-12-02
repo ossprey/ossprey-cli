@@ -14,15 +14,15 @@ forwarders and shims print the same box to stderr before their
 otherwise they print nothing unless a platform error occurs (see
 [forwarder output](forwarder.md#shell-aliases--drop-the-ossprey-prefix-in-your-terminal)).
 
-A package too large for the platform to verify fails the run instead of
-passing: one `Error: WARNING: <pkg>:<ver> (<ecosystem>) is too large for Ossprey
-to verify and was not checked for malware` line each, then exit `2` (see
-[exit codes](cli-reference.md#exit-codes-and-severity)). The forwarders refuse
-the install and name it in an `ossprey: blocked ...: a package too large to
-verify was not installed` line. It never gets the malware box, and the clean
-line never counts it as checked. That is the default `block` policy;
-`--on-too-large` or `OSSPREY_ON_TOO_LARGE` can make it `warn` (a `Warning:`
-line, no failure) or `allow` (treated as unchecked), see
+A package too large for the platform to verify is named in a `Warning:
+<pkg>:<ver> (<ecosystem>) is too large for Ossprey to verify and was not checked
+for malware` line (`ossprey: warning: ...` from the forwarders) and does not
+fail the run. It never gets the malware box, and the clean line never counts
+it as checked. That is the default `warn` policy; `--on-too-large` or
+`OSSPREY_ON_TOO_LARGE` can make it `block` (an `Error: WARNING:` line each,
+then exit `2`, see [exit codes](cli-reference.md#exit-codes-and-severity); the
+forwarders refuse the install with an `ossprey: blocked ...: a package Ossprey
+could not verify was not installed` line) or `allow` (treated as unchecked), see
 [too large to verify](cli-reference.md#packages-too-large-to-verify).
 
 A package the platform failed to analyse follows the same policy, on a `<pkg>:<ver>
@@ -152,9 +152,9 @@ ossprey scan . --report report.json
 |-----------|-----------|---------|
 | `clean`   | 0         | Scanned, nothing flagged. Check `unscanned` for how much was covered. |
 | `malware` | 1         | `findings` lists every flagged package. |
-| `too_large` | 2       | No malware was flagged, but `too_large` lists packages over the platform's size limit, which could not be checked. **Not clean**: the run fails, because a package can be padded past the limit on purpose. |
-| `analysis_failed` | 2 | No malware was flagged and nothing was too large, but `analysis_failed` lists packages the platform failed to analyse. **Not clean**: the run fails under the `block` policy. A consumer that does not know this verdict should fail on it as on `too_large`. |
-| `unverified` | 0      | The same as `too_large` or `analysis_failed`, under the `warn` or `allow` policy: nothing failed, but `too_large` or `analysis_failed` lists packages nobody checked. **Not clean.** |
+| `unverified` | 0      | No malware was flagged, but `too_large` lists packages over the platform's size limit, or `analysis_failed` packages the platform failed to analyse, which could not be checked. The default (`warn`) and `allow` policies: nothing failed, but nobody checked those packages. **Not clean.** |
+| `too_large` | 2       | The same as `unverified` with `too_large` filled, under the opt-in `block` policy: the run fails, because a package can be padded past the limit on purpose. **Not clean.** |
+| `analysis_failed` | 2 | The same as `unverified` with only `analysis_failed` filled, under the opt-in `block` policy: the run fails. A consumer that does not know this verdict should fail on it as on `too_large`. **Not clean.** |
 | `skipped` | 0         | **Nothing was checked**: either your quota was exhausted or the SBOM held nothing this platform scans. `skipped.message` and `skipped.reset_at` say why and until when, and when Rust crates are not included in your plan, the message says Rust (crates.io) scanning is available on Teams and Enterprise plans. Do not read this as "clean". |
 
 `unscanned` is how many of `components` the platform did not check: packages in

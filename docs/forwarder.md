@@ -361,25 +361,24 @@ alert box, an `Error: WARNING:` line per finding, and a blocked line naming
 the command (see [Output](output.md)) — and an exit code of `1`. The real
 manager never starts.
 
-A package the platform could not verify because it is over the size limit is
-refused too, fail closed, since padding a package past the limit is a way to
-dodge the check. You get one line per package and a blocked line, not the
-malware box, and an exit code of `2`; the real manager never starts. When the
-same install also carries malware, the malware report wins: the too-large
-packages are still named, and the exit code is `1`:
+A package the platform could not verify because it is over the size limit
+gets a warning line, printed even when quiet, and the install goes ahead; the
+verdict line leaves it out of its count. Only malware blocks by default:
 
 ```console
-$ npm install huge@1.0.0
-Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware
-ossprey: blocked `npm install huge@1.0.0`: a package Ossprey could not verify was not installed
+$ npm install huge@1.0.0 fine@1.0.0
+ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (policy: OSSPREY_ON_TOO_LARGE=warn)
+ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm
 ```
 
-Set `OSSPREY_ON_TOO_LARGE=warn` to install anyway with a warning line per
-package, or `allow` to treat such a package as unchecked (see
-[too large to verify](cli-reference.md#packages-too-large-to-verify)). Either
-way the verdict line leaves it out of its count (`no malware found in 1 of 2
-packages`). The default stays `block`, because padding a package past the
-limit is an attack. Any other value refuses a checked install (exit `2`)
+Set `OSSPREY_ON_TOO_LARGE=block` to refuse such an install, fail closed, since
+padding a package past the limit is a way to dodge the check: one line per
+package and a blocked line, not the malware box, and an exit code of `2`; the
+real manager never starts. `allow` treats such a package as unchecked and says
+nothing unless verbose (see
+[too large to verify](cli-reference.md#packages-too-large-to-verify)). When the
+same install also carries malware, the malware report wins under every value:
+the too-large packages are still named, and the exit code is `1`. Any other value refuses a checked install (exit `2`)
 before the manager runs, but is never read for a command the forwarder passes
 through untouched, such as `npm run build`. A passive install (watchdog or
 monitor) still blocks nothing and reads no value.
@@ -387,8 +386,8 @@ monitor) still blocks nothing and reads no value.
 A package the platform failed to analyse (it timed out, or its registry was
 unavailable) follows the same `OSSPREY_ON_TOO_LARGE` policy, on a `<pkg>:<ver>
 (<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
-<reason>` line; under `block` the install is refused with the same blocked
-line, which then reads `a package Ossprey could not verify was not installed`.
+<reason>` line; under the opt-in `block` the install is refused with the same
+blocked line, `a package Ossprey could not verify was not installed`.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive

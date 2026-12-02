@@ -107,7 +107,7 @@ func TestNewReportUnverifiedPolicies(t *testing.T) {
 }
 
 func TestParseTooLargePolicy(t *testing.T) {
-	for in, want := range map[string]TooLargePolicy{"": TooLargeBlock, "block": TooLargeBlock, " Warn ": TooLargeWarn, "ALLOW": TooLargeAllow} {
+	for in, want := range map[string]TooLargePolicy{"": TooLargeWarn, "block": TooLargeBlock, " Warn ": TooLargeWarn, "ALLOW": TooLargeAllow} {
 		if got, err := ParseTooLargePolicy(in); err != nil || got != want {
 			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
 		}
@@ -177,5 +177,20 @@ func TestUnverifiedReportsAnalysisFailed(t *testing.T) {
 	}
 	if len(lines) != 2 || lines[0] != want[0] || !strings.HasPrefix(lines[1], want[1]) || strings.ContainsAny(lines[1], "\n\x1b") {
 		t.Errorf("lines = %q", lines)
+	}
+}
+
+func TestParseUnavailablePolicy(t *testing.T) {
+	for in, want := range map[string]UnavailablePolicy{"": UnavailableWarn, "block": UnavailableBlock, " Warn ": UnavailableWarn, "ALLOW": UnavailableAllow} {
+		if got, err := ParseUnavailablePolicy(in); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	got, err := ParseUnavailablePolicy("off")
+	if err == nil {
+		t.Fatalf("%q = %q, want an error", "off", got)
+	}
+	if !strings.Contains(err.Error(), "not an unavailable policy") {
+		t.Errorf("error %q does not name the policy", err)
 	}
 }

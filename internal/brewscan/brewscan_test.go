@@ -520,11 +520,25 @@ func TestRun_PassiveRunsBrewBeforeAnyLookup(t *testing.T) {
 	}
 }
 
+// With no policy set a source too large to verify is a warning and brew runs.
+func TestRun_TooLargeWarnsByDefault(t *testing.T) {
+	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
+	c := stub(t, false)
+	markTooLarge()
+	if err := Run(context.Background(), Options{Args: []string{"install", "jq"}}); err != nil {
+		t.Fatalf("err = %v, want brew to run", err)
+	}
+	if len(c.execs)+len(c.handoffs) != 1 {
+		t.Errorf("brew did not run once: execs=%v handoffs=%v", c.execs, c.handoffs)
+	}
+}
+
+// Under the opt-in block policy it is refused.
 func TestRun_TooLargeBlocksBrew(t *testing.T) {
 	fakeBrewAPI(t, map[string]string{"jq": "https://github.com/jqlang/jq/releases/download/jq-1/jq.tar.gz"}, nil, "")
 	c := stub(t, false)
 	markTooLarge()
-	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
+	err := Run(context.Background(), Options{Args: []string{"install", "jq"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeBlock, nil }})
 	if !errors.Is(err, forward.ErrUnverified) {
 		t.Fatalf("err = %v, want ErrUnverified", err)
 	}

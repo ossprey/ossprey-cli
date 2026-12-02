@@ -55,9 +55,10 @@ var (
 var ErrBlocked = errors.New("install blocked: malware detected")
 
 // ErrUnverified is returned when no malware was found but the platform could
-// not verify a package (too large, or its analysis failed), and the block
-// policy refused the command: padding a package past the size limit, or
-// making its analysis fail, is an evasion an attacker controls. Kept apart from ErrBlocked so callers can exit
+// not verify a package (too large, or its analysis failed), and the command
+// was refused under the opt-in block policy. Fail closed: padding a package
+// past the size limit, or making its analysis fail, is an evasion an attacker
+// controls. Kept apart from ErrBlocked so callers can exit
 // 2 ("could not verify") and keep exit 1 for malware alone. Like ErrBlocked,
 // the report is already printed.
 var ErrUnverified = errors.New("blocked: package could not be verified")
@@ -65,7 +66,8 @@ var ErrUnverified = errors.New("blocked: package could not be verified")
 // UnverifiedLines prints one line per package the platform could not verify
 // (scan.UnverifiedReports), worded for
 // the policy: an error under block, a warning under warn (printed even when
-// quiet, since the user asked to be told), and only under OSSPREY_VERBOSE for
+// quiet, since warn is the default and an unchecked package must not pass
+// silently), and only under OSSPREY_VERBOSE for
 // allow, which treats the package as unchecked. It returns how many there
 // were. The malware branches call it too, so such a package is named beside a
 // malware block rather than hidden by it.
@@ -110,14 +112,14 @@ func ReportUnverified(w io.Writer, sbom *ossbom.SBOM, cmd string, policy scan.To
 // TooLargePolicyFunc resolves the response to a package the platform could not verify
 // (OSSPREY_ON_TOO_LARGE). A wrapper calls it only once a command is gated on a
 // verdict, so an unreadable value refuses a gated install and never a command
-// the wrapper forwards untouched (`npm run build`, `git status`). nil is the
-// default policy.
+// the wrapper forwards untouched (`npm run build`, `git status`). nil is warn,
+// the default.
 type TooLargePolicyFunc func() (scan.TooLargePolicy, error)
 
-// Resolve returns the policy, the default when f is nil.
+// Resolve returns the policy, warn when f is nil.
 func (f TooLargePolicyFunc) Resolve() (scan.TooLargePolicy, error) {
 	if f == nil {
-		return scan.ParseTooLargePolicy("")
+		return scan.TooLargeWarn, nil
 	}
 	return f()
 }
@@ -506,7 +508,8 @@ type Options struct {
 	// of it, from the lockfile.
 	Trust trust.Policy
 	// OnTooLarge resolves the response to a package the platform reports it
-	// could not verify, at the gate only. nil is the default policy.
+	// could not verify (too large, or its analysis failed), at the gate only.
+	// nil is warn.
 	OnTooLarge TooLargePolicyFunc
 }
 

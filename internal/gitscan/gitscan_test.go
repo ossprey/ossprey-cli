@@ -233,13 +233,12 @@ func TestRun_PassiveSubmitsAfterGit(t *testing.T) {
 	}
 }
 
-// A repo too large to verify is refused: unlike a GitHub lookup error, this
-// is a verdict the platform reached, and padding past the limit is an evasion.
+// Under the opt-in block policy a repo too large to verify is refused.
 func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
 	fakeGitHub(t)
 	c := stub(t, false)
 	markTooLarge()
-	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
+	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeBlock, nil }})
 	if !errors.Is(err, forward.ErrUnverified) {
 		t.Fatalf("err = %v, want ErrUnverified", err)
 	}
@@ -278,12 +277,13 @@ func TestRun_MalwareBlockStillNamesTooLarge(t *testing.T) {
 	}
 }
 
-// warn lets git run with a warning, and no clean claim for the repo.
+// warn, the default when no policy is set, lets git run with a warning, and
+// no clean claim for the repo.
 func TestRun_TooLargeWarnRunsGit(t *testing.T) {
 	fakeGitHub(t)
 	c := stub(t, false)
 	markTooLarge()
-	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}, OnTooLarge: func() (scan.TooLargePolicy, error) { return scan.TooLargeWarn, nil }}); err != nil {
+	if err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.handoffs) != 1 {
