@@ -371,7 +371,7 @@ packages are still named, and the exit code is `1`:
 ```console
 $ npm install huge@1.0.0
 Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware
-ossprey: blocked `npm install huge@1.0.0`: a package too large to verify was not installed
+ossprey: blocked `npm install huge@1.0.0`: a package Ossprey could not verify was not installed
 ```
 
 Set `OSSPREY_ON_TOO_LARGE=warn` to install anyway with a warning line per
@@ -383,6 +383,12 @@ limit is an attack. Any other value refuses a checked install (exit `2`)
 before the manager runs, but is never read for a command the forwarder passes
 through untouched, such as `npm run build`. A passive install (watchdog or
 monitor) still blocks nothing and reads no value.
+
+A package the platform failed to analyse (it timed out, or its registry was
+unavailable) follows the same `OSSPREY_ON_TOO_LARGE` policy, on a `<pkg>:<ver>
+(<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
+<reason>` line; under `block` the install is refused with the same blocked
+line, which then reads `a package Ossprey could not verify was not installed`.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive

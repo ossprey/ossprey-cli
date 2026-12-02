@@ -169,6 +169,10 @@ func (s *SBOM) Sort() {
 type Finding struct {
 	Purl string `json:"purl"`
 	Type string `json:"type"`
+	// Description and Reason say why, as text for a person and as a code
+	// (`timed_out`); only TOO_LARGE and ANALYSIS_FAILED carry a Reason.
+	Description string `json:"description,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // Mirrors the platform's SKIP_FINDING_TYPES.
@@ -181,15 +185,22 @@ var unscannedTypes = map[string]bool{"NOT_FOUND": true, "UNSUPPORTED": true, "LO
 // as an unchecked package that may pass through.
 const FindingTooLarge = "TOO_LARGE"
 
+// FindingAnalysisFailed marks a package the platform tried and failed to
+// analyse (it timed out, its worker failed, its registry was down) while the
+// rest of the scan completed (OSS-2929). Treated exactly as TOO_LARGE: a
+// failure to verify, never an unchecked package that may pass, since an
+// attacker may be able to provoke the failure.
+const FindingAnalysisFailed = "ANALYSIS_FAILED"
+
 // Unverified counts the components no verdict covers: the unscanned ones plus
-// those too large to verify. A clean line counts only what is left, so a
-// too-large package let through by the user's policy is never claimed as
-// checked.
+// those too large to verify or whose analysis failed. A clean line counts only
+// what is left, so a package let through by the user's policy is never claimed
+// as checked.
 func (s *SBOM) Unverified() int {
 	// Counted per purl: one component can carry several skip findings.
 	seen := map[string]bool{}
 	for _, f := range s.Findings {
-		if unscannedTypes[f.Type] || f.Type == FindingTooLarge {
+		if unscannedTypes[f.Type] || f.Type == FindingTooLarge || f.Type == FindingAnalysisFailed {
 			seen[f.Purl] = true
 		}
 	}
@@ -197,11 +208,30 @@ func (s *SBOM) Unverified() int {
 }
 
 // TooLarge returns the TOO_LARGE findings, one per purl, in response order.
-func (s *SBOM) TooLarge() []Finding {
+func (s *SBOM) TooLarge() []Finding { return s.findingsOfType(FindingTooLarge) }
+
+// AnalysisFailed returns the ANALYSIS_FAILED findings, one per purl, in
+// response order, leaving out any purl that is also TOO_LARGE so no package
+// is reported twice.
+func (s *SBOM) AnalysisFailed() []Finding {
+	tooLarge := map[string]bool{}
+	for _, f := range s.TooLarge() {
+		tooLarge[f.Purl] = true
+	}
+	var out []Finding
+	for _, f := range s.findingsOfType(FindingAnalysisFailed) {
+		if !tooLarge[f.Purl] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (s *SBOM) findingsOfType(typ string) []Finding {
 	var out []Finding
 	seen := map[string]bool{}
 	for _, f := range s.Findings {
-		if f.Type != FindingTooLarge || seen[f.Purl] {
+		if f.Type != typ || seen[f.Purl] {
 			continue
 		}
 		seen[f.Purl] = true

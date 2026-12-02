@@ -173,7 +173,7 @@ key name.`,
 	cmd.Flags().BoolVar(&noKey, "no-key", false, "don't create an API key (use when CI already has one)")
 	cmd.Flags().BoolVar(&doScan, "scan", false, "run the example scan without asking")
 	cmd.Flags().BoolVar(&noScan, "no-scan", false, "skip the example scan without asking")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does in the scan: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package Ossprey could not verify (too large, or its analysis failed) does in the scan: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&keyStdout, "key-stdout", false, "print only the key to stdout (for piping); implies no scan")
 	cmd.MarkFlagsMutuallyExclusive("scan", "no-scan")
 	// --key-stdout keeps stdout clean for a pipe; a scan would write its verdict
@@ -441,7 +441,7 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string, policy scan.
 
 	// Both are printed before either exits; malware's exit 1 wins.
 	hasMalware := reportMalware(sbom, severity.ParseFloor(sbom.FailingSeverityFloor))
-	tooLarge := reportTooLarge(sbom, policy, env.Verbose())
+	tooLarge := reportUnverified(sbom, policy, env.Verbose())
 	if hasMalware {
 		os.Exit(1)
 	}

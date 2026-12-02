@@ -38,15 +38,15 @@ func TestRun_TooLargeRefusesTheInstall(t *testing.T) {
 	out, err := quietOutput(t, context.Background(), Options{
 		Bin: "npm", Args: []string{"install", "huge@1.0.0", "fine@1.0.0"},
 	})
-	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrBlocked) {
-		t.Fatalf("err: got %v, want ErrTooLarge alone", err)
+	if !errors.Is(err, ErrUnverified) || errors.Is(err, ErrBlocked) {
+		t.Fatalf("err: got %v, want ErrUnverified alone", err)
 	}
 	if ex.called {
 		t.Fatal("a refused install must not run the manager")
 	}
 	for _, want := range []string{
 		"Error: WARNING: huge:1.0.0 (npm) is too large for Ossprey to verify",
-		"ossprey: blocked `npm install huge@1.0.0 fine@1.0.0`: a package too large to verify was not installed",
+		"ossprey: blocked `npm install huge@1.0.0 fine@1.0.0`: a package Ossprey could not verify was not installed",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
@@ -71,8 +71,8 @@ func TestRun_MalwareAndTooLargeBlocksAsMalware(t *testing.T) {
 	if !errors.Is(err, ErrBlocked) {
 		t.Fatalf("err: got %v, want ErrBlocked", err)
 	}
-	if errors.Is(err, ErrTooLarge) {
-		t.Fatalf("err: got %v, malware must win over ErrTooLarge", err)
+	if errors.Is(err, ErrUnverified) {
+		t.Fatalf("err: got %v, malware must win over ErrUnverified", err)
 	}
 	if ex.called {
 		t.Fatal("a blocked install must not run the manager")
@@ -95,8 +95,8 @@ func TestRun_TooLargeOnAManifestInstallIsNotUnchecked(t *testing.T) {
 		s.Findings = []ossbom.Finding{{Purl: "pkg:npm/huge@1.0.0", Type: ossbom.FindingTooLarge}}
 		return s, nil
 	})
-	if _, err := quietOutput(t, context.Background(), Options{Bin: "npm", Args: []string{"install"}}); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("err: got %v, want ErrTooLarge", err)
+	if _, err := quietOutput(t, context.Background(), Options{Bin: "npm", Args: []string{"install"}}); !errors.Is(err, ErrUnverified) {
+		t.Fatalf("err: got %v, want ErrUnverified", err)
 	}
 	if ex.called {
 		t.Fatal("a refused install must not run the manager")
@@ -123,7 +123,7 @@ func TestRun_TooLargePolicies(t *testing.T) {
 		policy scan.TooLargePolicy
 		want   string
 	}{
-		{scan.TooLargeWarn, "ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (size policy: OSSPREY_ON_TOO_LARGE=warn)\n" +
+		{scan.TooLargeWarn, "ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (policy: OSSPREY_ON_TOO_LARGE=warn)\n" +
 			"ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
 		{scan.TooLargeAllow, "ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm\n"},
 	} {
@@ -184,7 +184,7 @@ func TestRun_BadTooLargePolicyFailsOnlyAtTheGate(t *testing.T) {
 	ex = &stubExec{}
 	swap(t, ex.fn, tooLargeSBOM(false))
 	_, err := quietOutput(t, context.Background(), Options{Bin: "npm", Args: []string{"install", "fine@1.0.0"}, OnTooLarge: bad})
-	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") || errors.Is(err, ErrTooLarge) {
+	if err == nil || !strings.Contains(err.Error(), "OSSPREY_ON_TOO_LARGE") || errors.Is(err, ErrUnverified) {
 		t.Fatalf("gated install: err = %v, want the policy error", err)
 	}
 	if ex.called {

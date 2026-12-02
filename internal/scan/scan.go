@@ -194,9 +194,10 @@ func MalwareReports(sbom *ossbom.SBOM, floor severity.Level) (MalwareSummary, bo
 	return summary, len(summary.Failing) > 0
 }
 
-// TooLargePolicy is the user's response to a package the platform reports as
-// too large to verify. The platform alone decides what is too large (a
-// TOO_LARGE finding); the CLI never measures a package itself.
+// TooLargePolicy is the user's response to a package the platform reports it
+// could not verify: too large (a TOO_LARGE finding) or failed to analyse (an
+// ANALYSIS_FAILED finding). The platform alone decides either; the CLI never
+// measures a package itself.
 type TooLargePolicy string
 
 const (
@@ -221,25 +222,42 @@ func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
 	return "", fmt.Errorf("%q is not a too-large policy (want block, warn or allow)", s)
 }
 
-// TooLargeReports renders one line per package the platform could not verify
-// because it is over the analysis size limit (ossbom.FindingTooLarge). Every
-// gate that reads a verdict fails closed on a non-empty result: an attacker
-// can pad a package past the limit, so "too large" must never pass as clean.
-func TooLargeReports(sbom *ossbom.SBOM) []string {
+// UnverifiedReports renders one line per package the platform could not
+// verify: over the analysis size limit (ossbom.FindingTooLarge), then those
+// whose analysis failed (ossbom.FindingAnalysisFailed), with the platform's
+// reason. Both go through the too-large policy; under block every gate that
+// reads a verdict fails closed on a non-empty result.
+func UnverifiedReports(sbom *ossbom.SBOM) []string {
 	var lines []string
 	for _, f := range sbom.TooLarge() {
-		eco, name, version := parsePurl(f.Purl)
-		eco, name, version = apitext.OneLine(eco), apitext.OneLine(name), apitext.OneLine(version)
-		id := name
-		if version != "" {
-			id += ":" + version
+		lines = append(lines, fmt.Sprintf("%s is too large for Ossprey to verify and was not checked for malware", packageID(f.Purl)))
+	}
+	for _, f := range sbom.AnalysisFailed() {
+		why := f.Description
+		if strings.TrimSpace(why) == "" {
+			why = f.Reason
 		}
-		if eco != "" {
-			id += " (" + eco + ")"
+		line := packageID(f.Purl) + " could not be analysed by Ossprey and was not checked for malware"
+		if why = apitext.OneLine(why); why != "" {
+			line += ": " + why
 		}
-		lines = append(lines, fmt.Sprintf("%s is too large for Ossprey to verify and was not checked for malware", id))
+		lines = append(lines, line)
 	}
 	return lines
+}
+
+// packageID renders a purl as "name:version (ecosystem)" for a terminal line.
+func packageID(purl string) string {
+	eco, name, version := parsePurl(purl)
+	eco, name, version = apitext.OneLine(eco), apitext.OneLine(name), apitext.OneLine(version)
+	id := name
+	if version != "" {
+		id += ":" + version
+	}
+	if eco != "" {
+		id += " (" + eco + ")"
+	}
+	return id
 }
 
 // parsePurl splits a PURL like "pkg:pypi/foo@1.2.3" into its ecosystem, name

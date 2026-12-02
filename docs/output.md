@@ -25,6 +25,11 @@ line never counts it as checked. That is the default `block` policy;
 line, no failure) or `allow` (treated as unchecked), see
 [too large to verify](cli-reference.md#packages-too-large-to-verify).
 
+A package the platform failed to analyse follows the same policy, on a `<pkg>:<ver>
+(<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
+<reason>` line (see
+[packages the platform could not analyse](cli-reference.md#packages-the-platform-could-not-analyse)).
+
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │                                                                      │
@@ -148,15 +153,16 @@ ossprey scan . --report report.json
 | `clean`   | 0         | Scanned, nothing flagged. Check `unscanned` for how much was covered. |
 | `malware` | 1         | `findings` lists every flagged package. |
 | `too_large` | 2       | No malware was flagged, but `too_large` lists packages over the platform's size limit, which could not be checked. **Not clean**: the run fails, because a package can be padded past the limit on purpose. |
-| `unverified` | 0      | The same as `too_large`, under the `warn` or `allow` policy: nothing failed, but `too_large` lists packages nobody checked. **Not clean.** |
+| `analysis_failed` | 2 | No malware was flagged and nothing was too large, but `analysis_failed` lists packages the platform failed to analyse. **Not clean**: the run fails under the `block` policy. A consumer that does not know this verdict should fail on it as on `too_large`. |
+| `unverified` | 0      | The same as `too_large` or `analysis_failed`, under the `warn` or `allow` policy: nothing failed, but `too_large` or `analysis_failed` lists packages nobody checked. **Not clean.** |
 | `skipped` | 0         | **Nothing was checked**: either your quota was exhausted or the SBOM held nothing this platform scans. `skipped.message` and `skipped.reset_at` say why and until when, and when Rust crates are not included in your plan, the message says Rust (crates.io) scanning is available on Teams and Enterprise plans. Do not read this as "clean". |
 
 `unscanned` is how many of `components` the platform did not check: packages in
 an ecosystem it does not scan, packages it only matched against known
 advisories, and packages the registry did not have. It is
 omitted when zero. On a `clean` verdict its absence means full coverage; on a
-`malware` verdict it does only when `too_large` is absent too, since a package
-too large to verify is not counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
+`malware` verdict it does only when `too_large` and `analysis_failed` are absent
+too, since neither is counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
 rather than this field.
 
 A `clean` verdict with a non-zero `unscanned` means nothing was flagged in the
@@ -170,6 +176,15 @@ when empty. Malware wins the verdict when both are present, so on a `malware`
 verdict check `too_large` too.
 These packages are not counted in `unscanned`: an unscanned package is one the
 platform does not cover, while a too-large one is a failure to verify.
+
+`analysis_failed` lists every package the platform tried and failed to analyse
+while the rest of the scan completed, with the same keys plus `description`
+(the reason, worded for a person) and `reason` (a code such as `timed_out`,
+`worker_failed`, `registry_unavailable`, `dead_lettered`,
+`integrity_check_failed` or `result_not_recorded`; new codes may appear). It is
+filled under every policy, omitted when empty, and never repeats a package
+already in `too_large`. Under `block` the verdict is `too_large` when both
+arrays are filled, so read both.
 
 `findings` is always present, empty on a clean scan, so
 `jq '.findings | length'` works either way. The file is written before the

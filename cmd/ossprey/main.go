@@ -360,7 +360,7 @@ func newScanCmd() *cobra.Command {
 
 			// Both are printed before either exits; malware's exit 1 wins.
 			hasMalware := reportMalware(sbom, floor)
-			tooLarge := reportTooLarge(sbom, tooLargePolicy, verbose || env.Verbose())
+			tooLarge := reportUnverified(sbom, tooLargePolicy, verbose || env.Verbose())
 			if hasMalware {
 				os.Exit(1)
 			}
@@ -378,7 +378,7 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "list every warned package and manifest, and the full output of any resolver that failed (or OSSPREY_VERBOSE=1)")
 	cmd.Flags().BoolVar(&local, "local", false, "dump SBOM JSON to stdout and exit (no API submission, no verdict)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package Ossprey could not verify (too large, or its analysis failed) does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first component")
 	cmd.Flags().BoolVar(&noVersionLookup, "no-version-lookup", false, "don't query the registry to resolve unpinned dependencies; leave them versionless")
@@ -517,7 +517,7 @@ func newCheckCmd() *cobra.Command {
 
 			// Both are printed before either exits; malware's exit 1 wins.
 			hasMalware := reportMalware(sbom, floor)
-			tooLarge := reportTooLarge(sbom, tooLargePolicy, env.Verbose())
+			tooLarge := reportUnverified(sbom, tooLargePolicy, env.Verbose())
 			if hasMalware {
 				os.Exit(1)
 			}
@@ -535,7 +535,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package Ossprey could not verify (too large, or its analysis failed) does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first package")
 	// Same reason as scan: malicious wins the switch, so the pair is a silently
@@ -648,14 +648,14 @@ func newBrewCmd() *cobra.Command {
 }
 
 // forwardResult maps a wrapper's error to its exit: 1 on malware, 2 on a
-// package too large to verify, the real tool's own code when it failed.
+// package the platform could not verify, the real tool's own code when it failed.
 func forwardResult(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, forward.ErrBlocked):
 		os.Exit(1)
-	case errors.Is(err, forward.ErrTooLarge):
+	case errors.Is(err, forward.ErrUnverified):
 		// Not 1: that is malware alone. The refusal is already printed.
 		os.Exit(2)
 	default:
@@ -718,27 +718,27 @@ func reportMalware(sbom *ossbom.SBOM, floor severity.Level) bool {
 	return hasMalware
 }
 
-// errTooLarge fails a run in which the platform could not verify a package
-// because it is over the size limit. An error, so exit 2 and not 1: exit 1
-// means malware and nothing else, and this is "could not verify", the same
-// class as a scan that errored. It is never exit 0, because an attacker can
-// pad a package past the limit, so passing it would be an evasion.
-type errTooLarge struct{ n int }
+// errUnverified fails a run, under the block policy, in which the platform
+// could not verify a package (too large, or its analysis failed). An error, so
+// exit 2 and not 1: exit 1 means malware and nothing else, and this is "could
+// not verify", the same class as a scan that errored.
+type errUnverified struct{ n int }
 
-func (e errTooLarge) Error() string {
+func (e errUnverified) Error() string {
 	if e.n == 1 {
-		return "1 package is too large for Ossprey to verify; failing closed"
+		return "Ossprey could not verify 1 package; failing closed"
 	}
-	return fmt.Sprintf("%d packages are too large for Ossprey to verify; failing closed", e.n)
+	return fmt.Sprintf("Ossprey could not verify %d packages; failing closed", e.n)
 }
 
-// reportTooLarge prints the packages too large to verify, worded for the
-// policy, and returns errTooLarge under block, nil otherwise. Printed beside a
+// reportUnverified prints the packages the platform could not verify (too
+// large, or their analysis failed), worded for the
+// policy, and returns errUnverified under block, nil otherwise. Printed beside a
 // malware verdict too, so the user sees everything that was not verified;
 // the caller decides the exit, and malware's exit 1 wins. Under allow the
 // packages are named only when verbose.
-func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool) error {
-	lines := scan.TooLargeReports(sbom)
+func reportUnverified(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool) error {
+	lines := scan.UnverifiedReports(sbom)
 	if len(lines) == 0 {
 		return nil
 	}
@@ -751,7 +751,7 @@ func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool)
 			// Treated as unchecked, like an unsupported package: the clean line
 			// leaves it out of its count and, unless verbose, says nothing more.
 			if verbose {
-				fmt.Fprintln(verdictOut, "Note: "+msg+" (size policy: "+env.OnTooLargeEnv+"=allow)")
+				fmt.Fprintln(verdictOut, "Note: "+msg+" (policy: "+env.OnTooLargeEnv+"=allow)")
 			}
 		default:
 			fmt.Fprintln(verdictOut, profile.Red("Error: WARNING: "+msg))
@@ -760,7 +760,7 @@ func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool)
 	if policy == scan.TooLargeWarn || policy == scan.TooLargeAllow {
 		return nil
 	}
-	return errTooLarge{n: len(lines)}
+	return errUnverified{n: len(lines)}
 }
 
 // resolveTooLargePolicy reads --on-too-large, else OSSPREY_ON_TOO_LARGE, else

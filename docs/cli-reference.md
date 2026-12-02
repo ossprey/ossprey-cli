@@ -30,7 +30,7 @@ To have the forwarders run without typing `ossprey` every time, see
 - `1` — malware found, and nothing else
 - `2` — the scan itself failed (bad path, catalog error, API/network error,
   missing key, bad flag), a package was too large for the platform to verify
-  (under the default `block` policy, below), or ossprey crashed
+  or its analysis failed (under the `block` policy, below), or ossprey crashed
 
 ### Packages too large to verify
 
@@ -58,6 +58,17 @@ pass through untouched (`npm run build`, `git status`, `brew list`) never reads
 the value, so a typo cannot break it. Passive mode reads no value from the
 environment, since it gates nothing.
 
+#### Packages the platform could not analyse
+
+The platform can also fail to analyse one package while the rest of the scan
+completes: the analysis timed out, its worker failed, or the registry was
+unavailable. Such a package was not checked, and the same policy decides what
+happens to it, with the platform's reason on its line: `<pkg>:<ver>
+(<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
+<reason>`. Under `warn` that is a warning, under `block` the run fails with
+exit `2` or the install is refused, and under `allow` it is treated as
+unchecked. Malware in the same run still exits `1`.
+
 A finding below the failing floor is reported as a `Note:` line and does not
 fail the scan. The default floor is `Info`, the bottom of the scale, so nothing
 is below it and every graded finding fails until an account raises its floor. A
@@ -84,7 +95,7 @@ a `verdict`, only when the scan actually reached one.
 | `OSSPREY_MONITOR_ID` | `--monitor` | Submit through a monitor id. Implies passive. |
 | `OSSPREY_SCAN_TIMEOUT` | `--timeout` | Cap the whole catalogue; emit what resolved. |
 | `OSSPREY_SCAN_DEPTH` | `--depth` | How many directory levels a project scan reads; `0` is the whole tree. Also the only way to change a [forwarder's](forwarder.md#what-is-checked) depth, which defaults to `1` unless the install reaches below the directory (a workspace root, a dependency named by local path); a requirements-file install ignores it. |
-| `OSSPREY_ON_TOO_LARGE` | `--on-too-large` | `block` (default), `warn` or `allow`: what a package the platform reports as too large to verify does. See [above](#packages-too-large-to-verify). |
+| `OSSPREY_ON_TOO_LARGE` | `--on-too-large` | `block` (default), `warn` or `allow`: what a package the platform reports as too large to verify, or could not analyse, does. See [above](#packages-too-large-to-verify). |
 | `OSSPREY_RESOLVE_TIMEOUT` | — | Cap one uv/npm resolver invocation (default `2m`). |
 | `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id and its result appears in the dashboard. |
 | `OSSPREY_SCAN_CONCURRENCY` | — | How many catalogers run at once (default `8`). |
@@ -116,7 +127,7 @@ ossprey scan [path] [flags]
 | `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |
-| `--on-too-large <block\|warn\|allow>` | What a package too large to verify does (see [above](#packages-too-large-to-verify)); overrides `OSSPREY_ON_TOO_LARGE`. Default `block`. |
+| `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does (see [above](#packages-too-large-to-verify)); overrides `OSSPREY_ON_TOO_LARGE`. Default `block`. |
 | `--dry-run-safe` | Skip the API; report an empty vulnerability list. |
 | `--dry-run-malicious` | Skip the API; inject a test finding against the first component. |
 | `--skip-ci` | Skip the Ossprey scan entirely and exit 0. Also settable as `OSSPREY_SKIP_CI=1`. |
@@ -169,12 +180,12 @@ check exits `0` with `unscanned` set, as other ecosystems do.
 | `-e, --eco-system <pypi\|npm\|cargo\|github>` | Package ecosystem (required). |
 | `--url <url>` | Override the Ossprey API URL. |
 | `--api-key <key>` | API key (or env var). |
-| `--on-too-large <block\|warn\|allow>` | What a package too large to verify does; overrides `OSSPREY_ON_TOO_LARGE`. Default `block`. |
+| `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does; overrides `OSSPREY_ON_TOO_LARGE`. Default `block`. |
 | `--dry-run-safe` | Skip the API; report an empty vulnerability list. |
 | `--dry-run-malicious` | Skip the API; inject a test finding against the first package. |
 
 Exit codes match `scan`: `1` on a malware verdict, `2` on error or a package
-too large to verify (under `block`), `0` otherwise
+too large to verify or not analysed (under `block`), `0` otherwise
 (an `Info` finding is reported but does not fail).
 
 `check` ignores [trusted sources](trust.md): a package you name is checked.

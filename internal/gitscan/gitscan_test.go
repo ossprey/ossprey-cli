@@ -240,8 +240,8 @@ func TestRun_TooLargeRepoBlocksGit(t *testing.T) {
 	c := stub(t, false)
 	markTooLarge()
 	err := Run(context.Background(), Options{Args: []string{"clone", "https://github.com/o/pub"}})
-	if !errors.Is(err, forward.ErrTooLarge) {
-		t.Fatalf("err = %v, want ErrTooLarge", err)
+	if !errors.Is(err, forward.ErrUnverified) {
+		t.Fatalf("err = %v, want ErrUnverified", err)
 	}
 	if len(c.execs) != 0 || len(c.handoffs) != 0 {
 		t.Errorf("git ran on a repo too large to verify: execs=%v handoffs=%v", c.execs, c.handoffs)

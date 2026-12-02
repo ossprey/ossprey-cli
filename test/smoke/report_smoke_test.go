@@ -37,6 +37,15 @@ type report struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 	} `json:"too_large"`
+	// AnalysisFailed is set with verdict "analysis_failed", "too_large" or "unverified" (or beside
+	// "malware"): packages the platform failed to analyse, with its reason.
+	AnalysisFailed []struct {
+		Purl        string `json:"purl"`
+		Name        string `json:"name"`
+		Version     string `json:"version"`
+		Description string `json:"description"`
+		Reason      string `json:"reason"`
+	} `json:"analysis_failed"`
 }
 
 func readReport(t *testing.T, path string) report {

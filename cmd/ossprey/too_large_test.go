@@ -62,11 +62,11 @@ func TestTooLargeFailsScanAndCheck(t *testing.T) {
 			var err error
 			stdout := captureStdout(t, func() { err = tc.run(report) })
 
-			var tl errTooLarge
+			var tl errUnverified
 			if !errors.As(err, &tl) {
-				t.Fatalf("err = %v, want errTooLarge (exit 2)", err)
+				t.Fatalf("err = %v, want errUnverified (exit 2)", err)
 			}
-			if !strings.Contains(err.Error(), "too large for Ossprey to verify") {
+			if !strings.Contains(err.Error(), "Ossprey could not verify 1 package") {
 				t.Errorf("err = %q", err)
 			}
 			if want := "Error: WARNING: left-pad:1.3.0 (npm) is too large for Ossprey to verify"; !strings.Contains(verdict.String(), want) {

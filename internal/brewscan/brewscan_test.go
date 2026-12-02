@@ -525,8 +525,8 @@ func TestRun_TooLargeBlocksBrew(t *testing.T) {
 	c := stub(t, false)
 	markTooLarge()
 	err := Run(context.Background(), Options{Args: []string{"install", "jq"}})
-	if !errors.Is(err, forward.ErrTooLarge) {
-		t.Fatalf("err = %v, want ErrTooLarge", err)
+	if !errors.Is(err, forward.ErrUnverified) {
+		t.Fatalf("err = %v, want ErrUnverified", err)
 	}
 	if len(c.execs)+len(c.handoffs) != 0 {
 		t.Errorf("brew ran despite a source too large to verify")

@@ -41,10 +41,16 @@ const (
 	// as clean. Malware still wins the verdict when both are present, and
 	// TooLarge is filled either way.
 	VerdictTooLarge Verdict = "too_large"
-	// VerdictUnverified is the same outcome under the warn or allow policy:
-	// no malware was flagged, a package was too large to verify, and the user
-	// chose not to fail on it. Non-failing (exit 0), but never "clean", since
-	// TooLarge names packages nobody checked.
+	// VerdictAnalysisFailed is the same outcome under block when no package
+	// was too large but the platform failed to analyse at least one;
+	// AnalysisFailed lists them. Fails the run (exit 2). A consumer that
+	// predates it should fail on it as it does on too_large.
+	VerdictAnalysisFailed Verdict = "analysis_failed"
+	// VerdictUnverified is the outcome under the warn or allow policy: no
+	// malware was flagged, a package was too large to verify or failed to
+	// analyse, and the user chose not to fail on it. Non-failing (exit 0), but
+	// never "clean", since TooLarge or AnalysisFailed names packages nobody
+	// checked.
 	VerdictUnverified Verdict = "unverified"
 )
 
@@ -64,6 +70,9 @@ type Finding struct {
 	Severity    string `json:"severity,omitempty"`
 	Description string `json:"description,omitempty"`
 	Reference   string `json:"reference,omitempty"`
+	// Reason is the platform's code for a package it could not analyse
+	// (`timed_out`), set only in AnalysisFailed. Free-form.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Skip explains a quota-exhausted scan (verdict "skipped").
@@ -97,7 +106,11 @@ type Report struct {
 	// over its size limit. Omitted when empty, so a consumer that predates it
 	// sees no change on any other scan.
 	TooLarge []Finding `json:"too_large,omitempty"`
-	Skipped  *Skip     `json:"skipped,omitempty"`
+	// AnalysisFailed lists packages the platform tried and failed to analyse,
+	// with its reason. Kept apart from TooLarge so neither name misleads, and
+	// omitted when empty like it.
+	AnalysisFailed []Finding `json:"analysis_failed,omitempty"`
+	Skipped        *Skip     `json:"skipped,omitempty"`
 }
 
 // NewReport summarises a scanned SBOM: "malware" when any finding is at or
@@ -107,8 +120,10 @@ type Report struct {
 // arrays by the same floor that decides the exit code, so a caller that lowers
 // the floor cannot end up with a report that disagrees with its own exit status.
 //
-// policy decides what a too-large package does to the verdict: "too_large"
-// under block, "unverified" under warn or allow. TooLarge is filled either way.
+// policy decides what a package the platform could not verify does to the
+// verdict: under block "too_large" when any was too large, else
+// "analysis_failed"; "unverified" under warn or allow. TooLarge and
+// AnalysisFailed are filled either way.
 func NewReport(sbom *ossbom.SBOM, floor severity.Level, policy TooLargePolicy) Report {
 	r := Report{
 		Verdict:    VerdictClean,
@@ -143,13 +158,23 @@ func NewReport(sbom *ossbom.SBOM, floor severity.Level, policy TooLargePolicy) R
 			Purl: tl.Purl, Ecosystem: eco, Name: name, Version: version, Type: tl.Type,
 		})
 	}
+	for _, af := range sbom.AnalysisFailed() {
+		eco, name, version := parsePurl(af.Purl)
+		r.AnalysisFailed = append(r.AnalysisFailed, Finding{
+			Purl: af.Purl, Ecosystem: eco, Name: name, Version: version, Type: af.Type,
+			Description: af.Description, Reason: af.Reason,
+		})
+	}
+	unverified := len(r.TooLarge) + len(r.AnalysisFailed)
 	switch {
 	case len(r.Findings) > 0:
 		r.Verdict = VerdictMalware
-	case len(r.TooLarge) > 0 && policy == TooLargeWarn, len(r.TooLarge) > 0 && policy == TooLargeAllow:
+	case unverified > 0 && (policy == TooLargeWarn || policy == TooLargeAllow):
 		r.Verdict = VerdictUnverified
 	case len(r.TooLarge) > 0:
 		r.Verdict = VerdictTooLarge
+	case len(r.AnalysisFailed) > 0:
+		r.Verdict = VerdictAnalysisFailed
 	case len(r.Informational) > 0:
 		r.Verdict = VerdictInformational
 	}
