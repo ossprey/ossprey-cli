@@ -13,7 +13,9 @@ import (
 	"github.com/ossprey/ossprey-cli/internal/apitext"
 	"github.com/ossprey/ossprey-cli/internal/auth"
 	"github.com/ossprey/ossprey-cli/internal/client"
+	"github.com/ossprey/ossprey-cli/internal/env"
 	"github.com/ossprey/ossprey-cli/internal/precommit"
+	"github.com/ossprey/ossprey-cli/internal/scan"
 	"github.com/ossprey/ossprey-cli/internal/severity"
 	"github.com/ossprey/ossprey-cli/internal/submit"
 )
@@ -57,7 +59,7 @@ var (
 // (batched) CheckMalware call under the hook's deadline. Credentials resolve
 // through submit.NewClient — the exact order the scan path uses (--api-key,
 // then the stored `ossprey login` session, then OSSPREY_API_KEY / API_KEY).
-func checkMalwarePurls(ctx context.Context, apiURL, apiKey string, purls []string) ([]client.MalwareHit, error) {
+func checkMalwarePurls(ctx context.Context, apiURL, apiKey string, purls []string) (client.MalwareCheck, error) {
 	// The timeout wraps credential resolution too, not just the lookup:
 	// submit.NewClient may refresh an expired `ossprey login` token over
 	// HTTP (auth.AccessToken), and on the raw command context that refresh
@@ -68,7 +70,7 @@ func checkMalwarePurls(ctx context.Context, apiURL, apiKey string, purls []strin
 	defer cancel()
 	c, err := submit.NewClient(ctx, apiURL, apiKey)
 	if err != nil {
-		return nil, err
+		return client.MalwareCheck{}, err
 	}
 	return c.CheckMalware(ctx, purls)
 }
@@ -93,12 +95,16 @@ func hasPrecommitCredentials(apiKey string) bool {
 // — no API key or login session, network outage, endpoint not deployed, git
 // trouble — fails
 // OPEN with a one-line warning and exit 0. A scanner that can break `git
-// commit` gets ripped out (same convention as the PATH shims).
+// commit` gets ripped out (same convention as the PATH shims). A package the
+// lookup answered as unavailable follows the unavailable policy: warn by
+// default, or exit 2 under an opt-in block, as a too-large package follows
+// --on-too-large elsewhere.
 func newPrecommitCmd() *cobra.Command {
 	var (
-		apiURL  string
-		apiKey  string
-		verbose bool
+		apiURL        string
+		apiKey        string
+		onUnavailable string
+		verbose       bool
 	)
 
 	cmd := &cobra.Command{
@@ -115,13 +121,16 @@ Exit codes:
      or login session, network/API error, not a git repo) — the check fails
      open so it can never break committing
   1  one or more staged packages are known-malicious
+  2  a staged package could not be checked because Ossprey's known-malware
+     data was unavailable for it, only under an opt-in --on-unavailable block
+     (the default, warn, lets the commit through)
 
 This hook grades at the compiled-in default floor, Info, so a known-malicious
 package blocks whatever its grade. Anything we cannot grade blocks too.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if runPrecommit(cmd.Context(), apiURL, apiKey, verbose, os.Stderr) {
-				os.Exit(1)
+			if code := runPrecommit(cmd.Context(), apiURL, apiKey, onUnavailable, verbose, os.Stderr); code != 0 {
+				os.Exit(code)
 			}
 			return nil
 		},
@@ -129,25 +138,27 @@ package blocks whatever its grade. Anything we cannot grade blocks too.`,
 
 	cmd.Flags().StringVar(&apiURL, "url", envOr("OSSPREY_API_URL", defaultAPIURL), "Ossprey API URL (or OSSPREY_API_URL env var)")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var)")
+	cmd.Flags().StringVar(&onUnavailable, "on-unavailable", "", "what a package the lookup could not check does: warn (default), block or allow (or "+env.OnUnavailableEnv+")")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "report progress even when the commit is clean")
 
 	return cmd
 }
 
-// runPrecommit does the work and reports whether the commit must be blocked.
-// It never returns an error: every failure mode short of a confirmed malware
-// hit fails open (warning on w, blocked=false). Default output on a clean
-// commit is nothing at all — a hook that chats on every commit is noise.
-func runPrecommit(ctx context.Context, apiURL, apiKey string, verbose bool, w io.Writer) (blocked bool) {
+// runPrecommit does the work and returns the exit code: 1 for a confirmed
+// malware hit, 2 for a package the lookup could not check under the block
+// policy, 0 otherwise. Every other failure fails open (warning on w, 0).
+// Default output on a clean commit is nothing at all — a hook that chats on
+// every commit is noise.
+func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, verbose bool, w io.Writer) int {
 	if !hasPrecommitCredentials(apiKey) {
 		fmt.Fprintln(w, "ossprey: no API key or login session (set OSSPREY_API_KEY or run `ossprey login`); skipping pre-commit malware check")
-		return false
+		return 0
 	}
 
 	delta, err := precommitDeltaFn(ctx, ".")
 	if err != nil {
 		fmt.Fprintf(w, "ossprey: could not read staged changes (%v); skipping pre-commit malware check\n", err)
-		return false
+		return 0
 	}
 
 	// Only send pinned packages. A versionless entry means the manifest
@@ -193,14 +204,15 @@ func runPrecommit(ctx context.Context, apiURL, apiKey string, verbose bool, w io
 		if verbose {
 			fmt.Fprintln(w, "ossprey: no new pinned dependencies staged; nothing to check")
 		}
-		return false
+		return 0
 	}
 
-	hits, err := precommitCheckFn(ctx, apiURL, apiKey, purls)
+	res, err := precommitCheckFn(ctx, apiURL, apiKey, purls)
 	if err != nil {
 		fmt.Fprintf(w, "ossprey: malware check unavailable (%v); allowing commit\n", err)
-		return false
+		return 0
 	}
+	hits := res.Malicious
 	// A hit below the floor is reported without blocking; at the default floor,
 	// Info, nothing is below it. An ungradable hit blocks whatever the floor.
 	var blocking []client.MalwareHit
@@ -210,38 +222,112 @@ func runPrecommit(ctx context.Context, apiURL, apiKey string, verbose bool, w io
 			continue
 		}
 		fmt.Fprintf(w, "ossprey: %s flagged for information only: %s\n",
-			describeHit(h, byPurl), apitext.OneLine(h.Reason))
+			describePurl(h.Purl, byPurl), apitext.OneLine(h.Reason))
 	}
 
-	if len(blocking) == 0 {
-		if verbose {
-			fmt.Fprintf(w, "ossprey: %d staged package(s) checked, none known-malicious\n", len(purls))
+	if len(blocking) > 0 {
+		fmt.Fprintln(w, "ossprey: commit blocked — known malicious package(s) staged:")
+		for _, h := range blocking {
+			fmt.Fprintf(w, "  %s: %s\n", describePurl(h.Purl, byPurl), apitext.OneLine(h.Reason))
 		}
-		return false
+		fmt.Fprintln(w, "Remove the package(s) and re-stage, or bypass at your own risk with `git commit --no-verify`.")
+		// Malware always blocks, whatever the unavailable policy; the packages
+		// left unchecked are named beside it under every policy, allow included.
+		reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, true)
+		return 1
 	}
 
-	fmt.Fprintln(w, "ossprey: commit blocked — known malicious package(s) staged:")
-	for _, h := range blocking {
-		fmt.Fprintf(w, "  %s: %s\n", describeHit(h, byPurl), apitext.OneLine(h.Reason))
+	unchecked := distinctPurls(res.Unavailable)
+	if code := reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose); code != 0 {
+		return code
 	}
-	fmt.Fprintln(w, "Remove the package(s) and re-stage, or bypass at your own risk with `git commit --no-verify`.")
-	return true
+	if verbose {
+		// An unavailable package is not counted as checked under any policy.
+		fmt.Fprintf(w, "ossprey: %d staged package(s) checked, none known-malicious\n", max(len(purls)-unchecked, 0))
+	}
+	return 0
+}
+
+// reportUnavailable prints the packages /malware/check could not check,
+// worded for the policy (--on-unavailable, else OSSPREY_ON_UNAVAILABLE), and
+// returns 2 under block, 0 otherwise. The policy is read only when there is
+// something to report, so a typo never touches a commit the lookup answered
+// in full; an unreadable value is named and treated as block, as an
+// unreadable --on-too-large is an error, never a quiet fallback.
+func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPurl map[string]staged, flag string, verbose bool) int {
+	if len(unavailable) == 0 {
+		return 0
+	}
+	policy, err := resolveUnavailablePolicy(flag)
+	if err != nil {
+		fmt.Fprintf(w, "ossprey: %v; treating it as block\n", err)
+		policy = scan.UnavailableBlock
+	}
+	line := func(u client.MalwareUnchecked) string {
+		return fmt.Sprintf("%s was not checked for malware: %s", describePurl(u.Purl, byPurl), apitext.OneLine(u.Reason))
+	}
+	switch policy {
+	case scan.UnavailableWarn:
+		for _, u := range unavailable {
+			fmt.Fprintf(w, "ossprey: warning: %s\n", line(u))
+		}
+		return 0
+	case scan.UnavailableAllow:
+		if verbose {
+			for _, u := range unavailable {
+				fmt.Fprintf(w, "ossprey: %s (%s=allow)\n", line(u), env.OnUnavailableEnv)
+			}
+		}
+		return 0
+	}
+	fmt.Fprintln(w, "ossprey: commit blocked — staged package(s) could not be checked for malware:")
+	for _, u := range unavailable {
+		fmt.Fprintf(w, "  %s\n", line(u))
+	}
+	fmt.Fprintf(w, "Retry the commit, set %s=warn to let it through, or bypass at your own risk with `git commit --no-verify`.\n", env.OnUnavailableEnv)
+	return 2
+}
+
+// resolveUnavailablePolicy reads --on-unavailable, else OSSPREY_ON_UNAVAILABLE,
+// else warn, naming where an unreadable value came from.
+func resolveUnavailablePolicy(flag string) (scan.UnavailablePolicy, error) {
+	if flag != "" {
+		p, err := scan.ParseUnavailablePolicy(flag)
+		if err != nil {
+			return "", fmt.Errorf("--on-unavailable: %w", err)
+		}
+		return p, nil
+	}
+	p, err := scan.ParseUnavailablePolicy(env.OnUnavailable())
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", env.OnUnavailableEnv, err)
+	}
+	return p, nil
+}
+
+// distinctPurls counts the packages in an unavailable list, one per purl.
+func distinctPurls(us []client.MalwareUnchecked) int {
+	seen := make(map[string]bool, len(us))
+	for _, u := range us {
+		seen[u.Purl] = true
+	}
+	return len(seen)
 }
 
 // staged is a staged package indexed by the purl sent to the malware check, so a
 // hit can be reported with the details the developer recognises.
 type staged struct{ pkg precommit.Package }
 
-// describeHit names a hit for the user, preferring the staged package's own
-// details. Falls back to the raw purl when the server did not echo it back
-// exactly as sent, rather than dropping the hit.
-func describeHit(h client.MalwareHit, byPurl map[string]staged) string {
-	if s, ok := byPurl[h.Purl]; ok {
+// describePurl names a package the lookup returned, preferring the staged
+// package's own details. Falls back to the raw purl when the server did not
+// echo it back exactly as sent, rather than dropping it.
+func describePurl(purl string, byPurl map[string]staged) string {
+	if s, ok := byPurl[purl]; ok {
 		return fmt.Sprintf("%s@%s (%s, from %s)", s.pkg.Name, s.pkg.Version, s.pkg.Type, s.pkg.Path)
 	}
 	// The matched branch above describes the package from the staged lockfile;
 	// this one echoes the API's own purl, so it needs sanitising.
-	name, version := splitHitPurl(h.Purl)
+	name, version := splitHitPurl(purl)
 	return fmt.Sprintf("%s@%s", apitext.OneLine(name), apitext.OneLine(version))
 }
 

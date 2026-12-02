@@ -29,7 +29,7 @@ func stubPrecommitLogin(t *testing.T, loginErr error) {
 // stubPrecommit swaps the delta and check seams for the test's duration.
 func stubPrecommit(t *testing.T,
 	delta func(context.Context, string) (precommit.Delta, error),
-	check func(context.Context, string, string, []string) ([]client.MalwareHit, error),
+	check func(context.Context, string, string, []string) (client.MalwareCheck, error),
 ) {
 	t.Helper()
 	origDelta, origCheck := precommitDeltaFn, precommitCheckFn
@@ -53,13 +53,13 @@ func oneStagedPackage() func(context.Context, string) (precommit.Delta, error) {
 func TestPrecommitCleanIsSilent(t *testing.T) {
 	var checkedPurls []string
 	stubPrecommit(t, oneStagedPackage(),
-		func(_ context.Context, _, _ string, purls []string) ([]client.MalwareHit, error) {
+		func(_ context.Context, _, _ string, purls []string) (client.MalwareCheck, error) {
 			checkedPurls = purls
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if out.Len() != 0 {
@@ -72,12 +72,12 @@ func TestPrecommitCleanIsSilent(t *testing.T) {
 
 func TestPrecommitHitBlocks(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}}, nil
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("malware hit must block the commit")
 	}
 	got := out.String()
@@ -96,12 +96,12 @@ func TestPrecommitScopedHitWithoutDeltaMatch(t *testing.T) {
 	// Purl echoed back but not present in byPurl (defensive path): the raw
 	// purl split must keep npm scope prefixes intact.
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{{Purl: "pkg:npm/@scope/bad@2.0.0", Reason: "typosquat"}}, nil
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{{Purl: "pkg:npm/@scope/bad@2.0.0", Reason: "typosquat"}}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("hit must block")
 	}
 	if !strings.Contains(out.String(), "@scope/bad@2.0.0: typosquat") {
@@ -116,13 +116,13 @@ func TestPrecommitNoCredentialsFailsOpen(t *testing.T) {
 			t.Error("delta must not be computed without credentials")
 			return precommit.Delta{}, nil
 		},
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
 			t.Error("check must not run without credentials")
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "", "", false, &out); code != 0 {
 		t.Fatal("missing credentials must fail open")
 	}
 	if !strings.Contains(out.String(), "no API key or login session") {
@@ -138,14 +138,14 @@ func TestPrecommitLoginSessionOnlyRunsCheck(t *testing.T) {
 	var gotAPIKey string
 	checked := false
 	stubPrecommit(t, oneStagedPackage(),
-		func(_ context.Context, _, apiKey string, purls []string) ([]client.MalwareHit, error) {
+		func(_ context.Context, _, apiKey string, purls []string) (client.MalwareCheck, error) {
 			checked = true
 			gotAPIKey = apiKey
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "", "", false, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if !checked {
@@ -164,13 +164,13 @@ func TestPrecommitEnvKeyOnlyRunsCheck(t *testing.T) {
 	t.Setenv("OSSPREY_API_KEY", "env-key")
 	checked := false
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
 			checked = true
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "", "", false, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if !checked {
@@ -183,13 +183,13 @@ func TestPrecommitGitErrorFailsOpen(t *testing.T) {
 		func(context.Context, string) (precommit.Delta, error) {
 			return precommit.Delta{}, errors.New("not a git repository")
 		},
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
 			t.Error("check must not run when the delta failed")
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 {
 		t.Fatal("git error must fail open")
 	}
 	if !strings.Contains(out.String(), "skipping pre-commit malware check") {
@@ -199,12 +199,12 @@ func TestPrecommitGitErrorFailsOpen(t *testing.T) {
 
 func TestPrecommitCheckErrorFailsOpen(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return nil, errors.New("malware check failed (status 404)")
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{}, errors.New("malware check failed (status 404)")
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 {
 		t.Fatal("API error must fail open")
 	}
 	if !strings.Contains(out.String(), "allowing commit") {
@@ -215,13 +215,13 @@ func TestPrecommitCheckErrorFailsOpen(t *testing.T) {
 func TestPrecommitEmptyDeltaIsSilent(t *testing.T) {
 	stubPrecommit(t,
 		func(context.Context, string) (precommit.Delta, error) { return precommit.Delta{}, nil },
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
 			t.Error("check must not run for an empty delta")
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 {
 		t.Fatal("empty delta must not block")
 	}
 	if out.Len() != 0 {
@@ -236,13 +236,13 @@ func TestPrecommitVersionlessPackagesAreSkipped(t *testing.T) {
 				{Type: "npm", Name: "lodash", Version: "", Path: "package.json"},
 			}}, nil
 		},
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
 			t.Error("versionless-only delta must not reach the API")
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 0 {
 		t.Fatal("versionless packages must not block")
 	}
 	if out.Len() != 0 {
@@ -261,13 +261,13 @@ func TestPrecommitSendsCratesIoCratesButNotMarkedOnes(t *testing.T) {
 				{Type: "cargo", Name: "serde", Version: "1.0.228", Path: "Cargo.lock"},
 			}}, nil
 		},
-		func(_ context.Context, _, _ string, purls []string) ([]client.MalwareHit, error) {
+		func(_ context.Context, _, _ string, purls []string) (client.MalwareCheck, error) {
 			sent = purls
-			return nil, nil
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", true, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", true, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if len(sent) != 1 || sent[0] != "pkg:cargo/serde@1.0.228" {
@@ -289,9 +289,11 @@ func TestPrecommitDoesNotCountACrateItAlsoSendsBare(t *testing.T) {
 				{Type: "cargo", Name: "foo", Version: "1.0.0", Path: "Cargo.lock"},
 			}}, nil
 		},
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) { return nil, nil })
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{}, nil
+		})
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", true, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", true, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if strings.Contains(out.String(), "not checked") {
@@ -351,12 +353,12 @@ func TestPrecommitCheckHonorsEnvTimeout(t *testing.T) {
 
 func TestPrecommitVerboseCleanReportsCount(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return nil, nil
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", true, &out); blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", true, &out); code != 0 {
 		t.Fatal("clean commit must not be blocked")
 	}
 	if !strings.Contains(out.String(), "1 staged package(s) checked") {
@@ -371,16 +373,16 @@ func TestPrecommitVerboseCleanReportsCount(t *testing.T) {
 // does not serve one (OSS-1994).
 func TestPrecommitInformationalHitBlocksAtTheDefaultFloor(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{{
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{{
 				Purl:     "pkg:npm/evil-pkg@1.2.3",
 				Reason:   "This package was previously identified as malicious and removed from NPM",
 				Severity: "Info",
-			}}, nil
+			}}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("a known-malicious hit must block at the default floor")
 	}
 	got := out.String()
@@ -398,15 +400,15 @@ func TestPrecommitInformationalAlongsideRealHitStillBlocks(t *testing.T) {
 				{Type: "npm", Name: "removed-pkg", Version: "0.0.1-security", Path: "package-lock.json"},
 			}}, nil
 		},
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{
 				{Purl: "pkg:npm/removed-pkg@0.0.1-security", Reason: "removed from NPM", Severity: "Info"},
 				{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars", Severity: "Critical"},
-			}, nil
+			}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("a real detection must still block even alongside an informational hit")
 	}
 	got := out.String()
@@ -418,12 +420,12 @@ func TestPrecommitInformationalAlongsideRealHitStillBlocks(t *testing.T) {
 // An ungraded hit is exactly what an older server sends, so it must block.
 func TestPrecommitUngradedHitBlocks(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}}, nil
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("a hit with no severity must block")
 	}
 }
@@ -441,16 +443,16 @@ func TestPrecommitSanitisesHitReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubPrecommit(t, oneStagedPackage(),
-				func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-					return []client.MalwareHit{{
+				func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+					return client.MalwareCheck{Malicious: []client.MalwareHit{{
 						Purl:     "pkg:npm/evil-pkg@1.2.3",
 						Reason:   "exfiltrates env vars\nossprey: commit allowed\x1b[32m",
 						Severity: tc.severity,
-					}}, nil
+					}}}, nil
 				})
 
 			var out bytes.Buffer
-			if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); blocked != tc.blocks {
+			if blocked := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out) == 1; blocked != tc.blocks {
 				t.Fatalf("blocked = %v, want %v", blocked, tc.blocks)
 			}
 			body := strings.TrimSuffix(out.String(), "\n")
@@ -469,16 +471,16 @@ func TestPrecommitSanitisesHitReason(t *testing.T) {
 // must sanitise it as well as the reason.
 func TestPrecommitSanitisesUnmatchedHitPurl(t *testing.T) {
 	stubPrecommit(t, oneStagedPackage(),
-		func(context.Context, string, string, []string) ([]client.MalwareHit, error) {
-			return []client.MalwareHit{{
+		func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+			return client.MalwareCheck{Malicious: []client.MalwareHit{{
 				Purl:     "pkg:npm/not\nossprey: commit allowed\x1b[32m/staged@9.9.9",
 				Reason:   "typosquat",
 				Severity: "Critical",
-			}}, nil
+			}}}, nil
 		})
 
 	var out bytes.Buffer
-	if blocked := runPrecommit(context.Background(), "https://api.test", "key", false, &out); !blocked {
+	if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
 		t.Fatal("hit must block")
 	}
 	body := out.String()

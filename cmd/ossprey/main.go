@@ -378,7 +378,7 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "list every warned package and manifest, and the full output of any resolver that failed (or OSSPREY_VERBOSE=1)")
 	cmd.Flags().BoolVar(&local, "local", false, "dump SBOM JSON to stdout and exit (no API submission, no verdict)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: warn (default), block or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first component")
 	cmd.Flags().BoolVar(&noVersionLookup, "no-version-lookup", false, "don't query the registry to resolve unpinned dependencies; leave them versionless")
@@ -535,7 +535,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does: warn (default), block or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&dryRunSafe, "dry-run-safe", false, "skip API submission; emit empty vulnerability list")
 	cmd.Flags().BoolVar(&dryRunMalicious, "dry-run-malicious", false, "skip API submission; inject test vulnerability against first package")
 	// Same reason as scan: malicious wins the switch, so the pair is a silently
@@ -718,11 +718,10 @@ func reportMalware(sbom *ossbom.SBOM, floor severity.Level) bool {
 	return hasMalware
 }
 
-// errTooLarge fails a run in which the platform could not verify a package
-// because it is over the size limit. An error, so exit 2 and not 1: exit 1
-// means malware and nothing else, and this is "could not verify", the same
-// class as a scan that errored. It is never exit 0, because an attacker can
-// pad a package past the limit, so passing it would be an evasion.
+// errTooLarge fails a run, under the opt-in block policy, in which the
+// platform could not verify a package because it is over the size limit. An
+// error, so exit 2 and not 1: exit 1 means malware and nothing else, and this
+// is "could not verify", the same class as a scan that errored.
 type errTooLarge struct{ n int }
 
 func (e errTooLarge) Error() string {
@@ -764,8 +763,8 @@ func reportTooLarge(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose bool)
 }
 
 // resolveTooLargePolicy reads --on-too-large, else OSSPREY_ON_TOO_LARGE, else
-// block. An unreadable value is an error naming where it came from, never a
-// quiet fallback to allow.
+// warn. An unreadable value is an error naming where it came from, never a
+// quiet fallback: whoever set it meant to change the default.
 func resolveTooLargePolicy(flag string) (scan.TooLargePolicy, error) {
 	if flag != "" {
 		p, err := scan.ParseTooLargePolicy(flag)
@@ -789,7 +788,7 @@ func resolveTooLargePolicy(flag string) (scan.TooLargePolicy, error) {
 func wrapperTooLargePolicy(passive bool) forward.TooLargePolicyFunc {
 	return func() (scan.TooLargePolicy, error) {
 		if passive || env.SkipCI() {
-			return scan.TooLargeBlock, nil
+			return scan.TooLargeWarn, nil
 		}
 		return resolveTooLargePolicy("")
 	}

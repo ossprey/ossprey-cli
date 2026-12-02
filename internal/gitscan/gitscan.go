@@ -56,7 +56,7 @@ type Options struct {
 	Passive   bool
 	MonitorID string
 	// OnTooLarge resolves the response to a TOO_LARGE finding
-	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is block.
+	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is warn.
 	OnTooLarge forward.TooLargePolicyFunc
 }
 
@@ -99,7 +99,7 @@ func progressTo() io.Writer {
 // Run checks the repository a clone/pull fetches, then execs the real git.
 // Everything else (and any repo that is not public on GitHub) passes through.
 // Returns forward.ErrBlocked on malware, forward.ErrTooLarge when the repo was
-// too large to verify, or *exec.ExitError from git.
+// too large to verify under the block policy, or *exec.ExitError from git.
 func Run(ctx context.Context, opts Options) error {
 	forwardTo := func() error {
 		flushWarnings(ctx)
@@ -157,7 +157,7 @@ func Run(ctx context.Context, opts Options) error {
 
 // report blocks git (forward.ErrBlocked) with the full malware report if sbom
 // carries a failing finding, refuses it (forward.ErrTooLarge) when the repo was
-// too large to verify, else execs the real git.
+// too large to verify under the block policy, else execs the real git.
 func report(ctx context.Context, opts Options, repo Repo, sbom *ossbom.SBOM) error {
 	flushWarnings(ctx)
 	tooLarge, err := opts.OnTooLarge.Resolve()
