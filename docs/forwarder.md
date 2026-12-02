@@ -367,7 +367,7 @@ verdict line leaves it out of its count. Only malware blocks by default:
 
 ```console
 $ npm install huge@1.0.0 fine@1.0.0
-ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (size policy: OSSPREY_ON_TOO_LARGE=warn)
+ossprey: warning: huge:1.0.0 (npm) is too large for Ossprey to verify and was not checked for malware (policy: OSSPREY_ON_TOO_LARGE=warn)
 ossprey: no malware found in 1 of 2 packages (2 requested + 0 dependencies), forwarding to npm
 ```
 
@@ -382,6 +382,12 @@ the too-large packages are still named, and the exit code is `1`. Any other valu
 before the manager runs, but is never read for a command the forwarder passes
 through untouched, such as `npm run build`. A passive install (watchdog or
 monitor) still blocks nothing and reads no value.
+
+A package the platform failed to analyse (it timed out, or its registry was
+unavailable) follows the same `OSSPREY_ON_TOO_LARGE` policy, on a `<pkg>:<ver>
+(<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
+<reason>` line; under the opt-in `block` the install is refused with the same
+blocked line, `a package Ossprey could not verify was not installed`.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
 was not checked (`skip-ci set`, `found no dependencies to check`, a passive

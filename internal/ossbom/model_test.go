@@ -110,3 +110,31 @@ func TestUnverifiedCountsEachComponentOnce(t *testing.T) {
 		t.Errorf("Unverified = %d, want 1", got)
 	}
 }
+
+// ANALYSIS_FAILED arrives with the reason beside the description, and is
+// unverified rather than unscanned, counted once per purl.
+func TestAnalysisFailedIsUnverifiedOncePerPurl(t *testing.T) {
+	s := New(Environment{})
+	s.AddComponent(Component{Name: "slow", Version: "1.0.0", Type: "npm"})
+	s.AddComponent(Component{Name: "huge", Version: "1.0.0", Type: "npm"})
+	s.AddComponent(Component{Name: "fine", Version: "1.0.0", Type: "npm"})
+	raw := `{"findings":[
+		{"purl":"pkg:npm/slow@1.0.0","type":"ANALYSIS_FAILED","description":"The scan timed out.","reason":"timed_out"},
+		{"purl":"pkg:npm/slow@1.0.0","type":"ANALYSIS_FAILED","description":"The scan timed out.","reason":"timed_out"},
+		{"purl":"pkg:npm/huge@1.0.0","type":"TOO_LARGE","reason":"too_large"},
+		{"purl":"pkg:npm/huge@1.0.0","type":"ANALYSIS_FAILED","reason":"worker_failed"}
+	]}`
+	if err := s.ApplyAPIResponse(json.RawMessage(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Unscanned(); got != 0 {
+		t.Errorf("Unscanned = %d, want 0", got)
+	}
+	if got := s.Unverified(); got != 2 {
+		t.Errorf("Unverified = %d, want 2", got)
+	}
+	got := s.AnalysisFailed()
+	if len(got) != 1 || got[0].Purl != "pkg:npm/slow@1.0.0" || got[0].Reason != "timed_out" || got[0].Description != "The scan timed out." {
+		t.Errorf("AnalysisFailed = %+v, want slow alone, with its reason and description", got)
+	}
+}

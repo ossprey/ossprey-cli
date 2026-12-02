@@ -21,9 +21,14 @@ fail the run. It never gets the malware box, and the clean line never counts
 it as checked. That is the default `warn` policy; `--on-too-large` or
 `OSSPREY_ON_TOO_LARGE` can make it `block` (an `Error: WARNING:` line each,
 then exit `2`, see [exit codes](cli-reference.md#exit-codes-and-severity); the
-forwarders refuse the install with an `ossprey: blocked ...: a package too
-large to verify was not installed` line) or `allow` (treated as unchecked), see
+forwarders refuse the install with an `ossprey: blocked ...: a package Ossprey
+could not verify was not installed` line) or `allow` (treated as unchecked), see
 [too large to verify](cli-reference.md#packages-too-large-to-verify).
+
+A package the platform failed to analyse follows the same policy, on a `<pkg>:<ver>
+(<ecosystem>) could not be analysed by Ossprey and was not checked for malware:
+<reason>` line (see
+[packages the platform could not analyse](cli-reference.md#packages-the-platform-could-not-analyse)).
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -147,16 +152,17 @@ ossprey scan . --report report.json
 |-----------|-----------|---------|
 | `clean`   | 0         | Scanned, nothing flagged. Check `unscanned` for how much was covered. |
 | `malware` | 1         | `findings` lists every flagged package. |
-| `unverified` | 0      | No malware was flagged, but `too_large` lists packages over the platform's size limit, which could not be checked. The default (`warn`) and `allow` policies: nothing failed, but nobody checked those packages. **Not clean.** |
-| `too_large` | 2       | The same as `unverified`, under the opt-in `block` policy: the run fails, because a package can be padded past the limit on purpose. **Not clean.** |
+| `unverified` | 0      | No malware was flagged, but `too_large` lists packages over the platform's size limit, or `analysis_failed` packages the platform failed to analyse, which could not be checked. The default (`warn`) and `allow` policies: nothing failed, but nobody checked those packages. **Not clean.** |
+| `too_large` | 2       | The same as `unverified` with `too_large` filled, under the opt-in `block` policy: the run fails, because a package can be padded past the limit on purpose. **Not clean.** |
+| `analysis_failed` | 2 | The same as `unverified` with only `analysis_failed` filled, under the opt-in `block` policy: the run fails. A consumer that does not know this verdict should fail on it as on `too_large`. **Not clean.** |
 | `skipped` | 0         | **Nothing was checked**: either your quota was exhausted or the SBOM held nothing this platform scans. `skipped.message` and `skipped.reset_at` say why and until when, and when Rust crates are not included in your plan, the message says Rust (crates.io) scanning is available on Teams and Enterprise plans. Do not read this as "clean". |
 
 `unscanned` is how many of `components` the platform did not check: packages in
 an ecosystem it does not scan, packages it only matched against known
 advisories, and packages the registry did not have. It is
 omitted when zero. On a `clean` verdict its absence means full coverage; on a
-`malware` verdict it does only when `too_large` is absent too, since a package
-too large to verify is not counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
+`malware` verdict it does only when `too_large` and `analysis_failed` are absent
+too, since neither is counted in `unscanned`. On a `skipped` verdict nothing was checked at all, so read the verdict
 rather than this field.
 
 A `clean` verdict with a non-zero `unscanned` means nothing was flagged in the
@@ -170,6 +176,15 @@ when empty. Malware wins the verdict when both are present, so on a `malware`
 verdict check `too_large` too.
 These packages are not counted in `unscanned`: an unscanned package is one the
 platform does not cover, while a too-large one is a failure to verify.
+
+`analysis_failed` lists every package the platform tried and failed to analyse
+while the rest of the scan completed, with the same keys plus `description`
+(the reason, worded for a person) and `reason` (a code such as `timed_out`,
+`worker_failed`, `registry_unavailable`, `dead_lettered`,
+`integrity_check_failed` or `result_not_recorded`; new codes may appear). It is
+filled under every policy, omitted when empty, and never repeats a package
+already in `too_large`. Under `block` the verdict is `too_large` when both
+arrays are filled, so read both.
 
 `findings` is always present, empty on a clean scan, so
 `jq '.findings | length'` works either way. The file is written before the

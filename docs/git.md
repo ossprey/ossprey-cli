@@ -2,8 +2,8 @@
 
 `ossprey git` checks a **public GitHub repository itself** (its code, not its
 dependencies) before `git clone` or `git pull` fetches it. Malware blocks the
-command, and so does a repo too large to verify if you opt into the `block`
-policy; anything else runs the real git.
+command, and so does a repo too large to verify, or one the platform could not
+analyse, if you opt into the `block` policy; anything else runs the real git.
 
 ```sh
 ossprey git clone https://github.com/pallets/click

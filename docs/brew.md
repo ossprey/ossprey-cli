@@ -2,8 +2,8 @@
 
 `ossprey brew` checks the **GitHub repositories** a Homebrew formula, and each
 of its runtime dependencies, is built from. Malware blocks the install, and
-so does a repo too large to verify if you opt into the `block` policy;
-anything else runs the real brew.
+so does a repo too large to verify, or one the platform could not analyse, if
+you opt into the `block` policy; anything else runs the real brew.
 
 ```sh
 ossprey brew install ripgrep
