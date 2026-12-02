@@ -23,6 +23,15 @@ that resolver is missing from PATH or disabled, expect direct deps only —
 supply a lockfile for full transitive coverage. Rust has no resolver tier, so a
 crate with no `Cargo.lock` always catalogues direct dependencies only.
 
+A `uv.lock` is read as written. uv is never asked to check it against the
+project, because that check builds the project, running its `setup.py` or
+build backend. When `pyproject.toml` lists a dependency the lock does not
+record, the scan names it in a warning. A dependency or extra added that way is
+still reported as a direct dependency, but without the packages it pulls in,
+and a dependency-group entry is not reported at all; run `uv lock` to cover
+them. A project that computes its dependencies in its build
+(`dynamic = ["dependencies"]`) gets a warning that its lock is read as written.
+
 A `Cargo.toml` range takes its version only from its own workspace's
 `Cargo.lock`, the one beside its workspace root (chosen as described below) or
 beside the manifest itself when it has none, and only from a release there that

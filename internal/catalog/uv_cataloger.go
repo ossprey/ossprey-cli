@@ -76,6 +76,9 @@ func (c *UVCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pk
 	}
 	parse := func(absPath string, loc file.Location) ([]pkg.Package, error) {
 		dir := filepath.Dir(absPath)
+		if locked[dir] {
+			warnUnlockedDeps(ctx, c.root, dir)
+		}
 		args := uvArgsForPyProject(dir, locked[dir])
 		return runUV(ctx, c.uv, cache, dir, args, loc)
 	}
@@ -93,6 +96,8 @@ func uvArgsForPyProject(dir string, locked bool) []string {
 			"--format", "requirements.txt",
 			"--no-header",
 			"--no-hashes",
+			// Without it uv checks the lock against the project first, which builds the project and rewrites a stale lock.
+			"--frozen",
 			"--no-emit-project",
 			"--no-progress",
 		}

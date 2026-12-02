@@ -77,6 +77,14 @@ jobs:
       - name: Pin npm
         run: npm install -g npm@11.19.1
 
+      # Tests that run the real uv skip without it, and the forwarder's uv flag tables are held to the installed one, so it is pinned.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: runner.os == 'Linux'
+        with:
+          version: '0.10.4'
+          checksum: 6b52a47358deea1c5e173278bf46b2b489747a59ae31f2a4362ed5c6c1c269f7
+          enable-cache: false
+
       - name: go test
         run: go test ./...
 
