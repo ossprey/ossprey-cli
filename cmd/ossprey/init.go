@@ -173,7 +173,7 @@ key name.`,
 	cmd.Flags().BoolVar(&noKey, "no-key", false, "don't create an API key (use when CI already has one)")
 	cmd.Flags().BoolVar(&doScan, "scan", false, "run the example scan without asking")
 	cmd.Flags().BoolVar(&noScan, "no-scan", false, "skip the example scan without asking")
-	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does in the scan: block (default), warn or allow (or OSSPREY_ON_TOO_LARGE)")
+	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package too large to verify does in the scan: warn (default), block or allow (or OSSPREY_ON_TOO_LARGE)")
 	cmd.Flags().BoolVar(&keyStdout, "key-stdout", false, "print only the key to stdout (for piping); implies no scan")
 	cmd.MarkFlagsMutuallyExclusive("scan", "no-scan")
 	// --key-stdout keeps stdout clean for a pipe; a scan would write its verdict

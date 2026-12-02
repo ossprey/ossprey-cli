@@ -72,7 +72,7 @@ type Options struct {
 	Passive   bool
 	MonitorID string
 	// OnTooLarge resolves the response to a TOO_LARGE finding
-	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is block.
+	// (OSSPREY_ON_TOO_LARGE), at the gate only. nil is warn.
 	OnTooLarge forward.TooLargePolicyFunc
 }
 
@@ -100,7 +100,7 @@ func progressTo() io.Writer {
 
 // Run checks the formulae an install fetches, then execs the real brew.
 // Returns forward.ErrBlocked on malware, forward.ErrTooLarge when a source was
-// too large to verify, or *exec.ExitError from brew.
+// too large to verify under the block policy, or *exec.ExitError from brew.
 func Run(ctx context.Context, opts Options) error {
 	forwardTo := func() error {
 		flushWarnings(ctx)

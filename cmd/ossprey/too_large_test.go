@@ -33,12 +33,13 @@ func tooLargeAPI(t *testing.T, malware bool) string {
 	return srv.URL
 }
 
-// scan and check fail a package too large to verify with exit 2 (an error),
-// keeping exit 1 for malware alone, and never print the clean line. The report
-// is written first and says too_large, never clean.
-func TestTooLargeFailsScanAndCheck(t *testing.T) {
+// With no policy set, scan and check warn about a package too large to verify
+// and pass: only malware fails by default. The package is never counted as
+// checked, and the report says unverified, never clean.
+func TestTooLargeWarnsByDefaultOnScanAndCheck(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("NO_COLOR", "1")
+	t.Setenv("OSSPREY_ON_TOO_LARGE", "")
 	url := tooLargeAPI(t, false)
 
 	for _, tc := range []struct {
@@ -50,6 +51,52 @@ func TestTooLargeFailsScanAndCheck(t *testing.T) {
 		}},
 		{"check", func(report string) error {
 			return runCheck(t, "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k", "--report", report)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var verdict bytes.Buffer
+			old := verdictOut
+			verdictOut = &verdict
+			t.Cleanup(func() { verdictOut = old })
+
+			report := filepath.Join(t.TempDir(), "report.json")
+			var err error
+			stdout := captureStdout(t, func() { err = tc.run(report) })
+			if err != nil {
+				t.Fatalf("err = %v, want success under the default policy", err)
+			}
+			if want := "Warning: left-pad:1.3.0 (npm) is too large for Ossprey to verify"; !strings.Contains(verdict.String(), want) {
+				t.Errorf("verdict output = %q, want %q", verdict.String(), want)
+			}
+			if !strings.Contains(stdout, "No malware found in 0 of 1 packages") {
+				t.Errorf("clean line must not count the package as checked, stdout = %q", stdout)
+			}
+			if r := readReport(t, report); r.Verdict != scan.VerdictUnverified || len(r.TooLarge) != 1 {
+				t.Errorf("report = %+v, want verdict unverified with too_large", r)
+			}
+		})
+	}
+}
+
+// Under the opt-in block policy (the environment for scan, the flag for
+// check), scan and check fail a package too large to verify with exit 2 (an
+// error), keeping exit 1 for malware alone, and never print the clean line.
+// The report is written first and says too_large, never clean.
+func TestTooLargeBlockFailsScanAndCheck(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("NO_COLOR", "1")
+	url := tooLargeAPI(t, false)
+
+	for _, tc := range []struct {
+		name string
+		run  func(report string) error
+	}{
+		{"scan", func(report string) error {
+			t.Setenv("OSSPREY_ON_TOO_LARGE", "block")
+			return runScan(t, npmProject(t), "--url", url, "--api-key", "k", "--report", report)
+		}},
+		{"check", func(report string) error {
+			return runCheck(t, "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k", "--report", report, "--on-too-large", "block")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,27 +198,33 @@ func TestTooLargePolicyRejectsTyposEarly(t *testing.T) {
 	if _, err := wrapperTooLargePolicy(false)(); err == nil {
 		t.Error("wrapper accepted a typo")
 	}
-	if p, err := wrapperTooLargePolicy(true)(); err != nil || p != scan.TooLargeBlock {
-		t.Errorf("passive wrapper = %q, %v; want block and no error", p, err)
+	if p, err := wrapperTooLargePolicy(true)(); err != nil || p != scan.TooLargeWarn {
+		t.Errorf("passive wrapper = %q, %v; want the default and no error", p, err)
 	}
 }
 
-// Malware beside a too-large package exits 1 through main, not 2: the
-// malware verdict wins, and the report says malware.
+// Malware always exits 1 through main, under every too-large policy and with
+// none set, and beside a too-large package it wins over block's 2. The report
+// says malware, and the too-large package is still named (allow names it only
+// when verbose).
 func TestMalwareAndTooLargeExitsAsMalware(t *testing.T) {
 	project := npmProject(t)
 	url := tooLargeAPI(t, true)
-	report := filepath.Join(t.TempDir(), "report.json")
 
-	res := runMain(t, project, []string{"OSSPREY_ON_TOO_LARGE=block"}, "scan", ".", "--url", url, "--api-key", "k", "--report", report)
-	if res.code != 1 {
-		t.Fatalf("exit = %d, want 1 (malware)\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
-	}
-	if !strings.Contains(res.stdout, "left-pad:1.3.0 (npm) is too large for Ossprey to verify") {
-		t.Errorf("the too-large package must still be named beside the malware verdict:\n%s", res.stdout)
-	}
-	if r := readReport(t, report); r.Verdict != scan.VerdictMalware {
-		t.Errorf("report verdict = %q, want %q", r.Verdict, scan.VerdictMalware)
+	for _, policy := range []string{"", "block", "warn", "allow"} {
+		t.Run("policy="+policy, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "report.json")
+			res := runMain(t, project, []string{"OSSPREY_ON_TOO_LARGE=" + policy}, "scan", ".", "--url", url, "--api-key", "k", "--report", report)
+			if res.code != 1 {
+				t.Fatalf("exit = %d, want 1 (malware)\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
+			}
+			if policy != "allow" && !strings.Contains(res.stdout, "left-pad:1.3.0 (npm) is too large for Ossprey to verify") {
+				t.Errorf("the too-large package must still be named beside the malware verdict:\n%s", res.stdout)
+			}
+			if r := readReport(t, report); r.Verdict != scan.VerdictMalware {
+				t.Errorf("report verdict = %q, want %q", r.Verdict, scan.VerdictMalware)
+			}
+		})
 	}
 }
 

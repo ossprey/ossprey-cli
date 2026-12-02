@@ -107,7 +107,7 @@ func TestNewReportTooLargePolicies(t *testing.T) {
 }
 
 func TestParseTooLargePolicy(t *testing.T) {
-	for in, want := range map[string]TooLargePolicy{"": TooLargeBlock, "block": TooLargeBlock, " Warn ": TooLargeWarn, "ALLOW": TooLargeAllow} {
+	for in, want := range map[string]TooLargePolicy{"": TooLargeWarn, "block": TooLargeBlock, " Warn ": TooLargeWarn, "ALLOW": TooLargeAllow} {
 		if got, err := ParseTooLargePolicy(in); err != nil || got != want {
 			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
 		}

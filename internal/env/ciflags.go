@@ -21,7 +21,7 @@ const (
 	MonitorIDEnv = "OSSPREY_MONITOR_ID"
 
 	// OnTooLargeEnv says what to do with a package the platform reports as too
-	// large to verify: block (the default), warn or allow. The forwarders parse
+	// large to verify: warn (the default), block or allow. The forwarders parse
 	// no flags, so this is their only setting; scan, check and init take
 	// --on-too-large over it.
 	OnTooLargeEnv = "OSSPREY_ON_TOO_LARGE"

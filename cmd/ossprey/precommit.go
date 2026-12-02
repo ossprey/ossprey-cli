@@ -122,8 +122,8 @@ Exit codes:
      open so it can never break committing
   1  one or more staged packages are known-malicious
   2  a staged package could not be checked because Ossprey's known-malware
-     data was unavailable for it, under --on-unavailable block (the default,
-     warn, lets the commit through)
+     data was unavailable for it, only under an opt-in --on-unavailable block
+     (the default, warn, lets the commit through)
 
 This hook grades at the compiled-in default floor, Info, so a known-malicious
 package blocks whatever its grade. Anything we cannot grade blocks too.`,

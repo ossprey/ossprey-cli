@@ -200,26 +200,26 @@ func MalwareReports(sbom *ossbom.SBOM, floor severity.Level) (MalwareSummary, bo
 type TooLargePolicy string
 
 const (
-	// TooLargeBlock fails the run or refuses the install. The default, because
-	// padding a package past the size limit is an attack.
+	// TooLargeBlock fails the run or refuses the install. Opt-in.
 	TooLargeBlock TooLargePolicy = "block"
-	// TooLargeWarn prints each package as a warning and fails nothing.
+	// TooLargeWarn prints each package as a warning and fails nothing. The
+	// default: only malware blocks unless the user opts into more.
 	TooLargeWarn TooLargePolicy = "warn"
 	// TooLargeAllow treats the package as unchecked, like an unsupported one.
 	TooLargeAllow TooLargePolicy = "allow"
 )
 
-// ParseTooLargePolicy reads a policy; empty is TooLargeBlock. Anything else is
-// an error, never a quiet fallback: a typo must not turn the gate off.
+// ParseTooLargePolicy reads a policy; empty is TooLargeWarn. Anything else is
+// an error, never a quiet fallback: a typo must not turn an opted-in gate off.
 func ParseTooLargePolicy(s string) (TooLargePolicy, error) {
-	return parsePolicy(s, TooLargeBlock, "a too-large")
+	return parsePolicy(s, TooLargeWarn, "a too-large")
 }
 
 // UnavailablePolicy is the user's response to a package the known-malware
 // lookup could not read data for (`unavailable` from /malware/check). Same
-// values as TooLargePolicy, set separately because the cause differs: an
-// outage on the platform's side, not a property of the package. So the
-// default is warn, as the pre-commit hook fails open on other outages.
+// values and default (warn) as TooLargePolicy, set separately because the
+// cause differs: an outage on the platform's side, not a property of the
+// package.
 type UnavailablePolicy string
 
 const (
