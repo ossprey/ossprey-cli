@@ -113,6 +113,17 @@ func TestRun_SetsScanName(t *testing.T) {
 			},
 			want: "lodash@4.17.21, flask@3.0.0",
 		},
+		{
+			name: "a resolved tree lists three and counts the rest",
+			specs: []Spec{
+				{Ecosystem: "npm", Name: "express", Version: "4.21.2"},
+				{Ecosystem: "npm", Name: "accepts", Version: "1.3.8"},
+				{Ecosystem: "npm", Name: "body-parser", Version: "1.20.3"},
+				{Ecosystem: "npm", Name: "bytes", Version: "3.1.2"},
+				{Ecosystem: "npm", Name: "debug", Version: "2.6.9"},
+			},
+			want: "express@4.21.2, accepts@1.3.8, body-parser@1.20.3 and 2 more",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

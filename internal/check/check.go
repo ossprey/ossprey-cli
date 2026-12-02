@@ -105,20 +105,34 @@ func Run(ctx context.Context, opts Options) (*ossbom.SBOM, error) {
 	return sbom, nil
 }
 
+// scanLabelSpecs is how many packages scanName lists before summarising the
+// rest: a named install is checked with its whole resolved tree, and the
+// service groups scans by env.Project, so an unbounded list outgrows its index.
+const scanLabelSpecs = 3
+
 // scanName builds a human-readable label for the scan from the checked
-// packages: "name@version" for a single spec, comma-joined for several. Used as
-// both the SBOM name and env.Project so the dashboard shows the package(s)
-// instead of falling back to the host machine name.
+// packages: "name@version" for a single spec, comma-joined for up to
+// scanLabelSpecs, then "and N more". Used as both the SBOM name and
+// env.Project so the dashboard shows the package(s) instead of falling back
+// to the host machine name.
 func scanName(specs []Spec) string {
-	parts := make([]string, 0, len(specs))
-	for _, s := range specs {
+	shown := specs
+	if len(specs) > scanLabelSpecs {
+		shown = specs[:scanLabelSpecs]
+	}
+	parts := make([]string, 0, len(shown))
+	for _, s := range shown {
 		if s.Version == "" {
 			parts = append(parts, s.Name)
 			continue
 		}
 		parts = append(parts, s.Name+"@"+s.Version)
 	}
-	return strings.Join(parts, ", ")
+	label := strings.Join(parts, ", ")
+	if rest := len(specs) - len(shown); rest > 0 {
+		label += fmt.Sprintf(" and %d more", rest)
+	}
+	return label
 }
 
 func (s Spec) validate() error {
