@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -77,10 +79,31 @@ func buildImage(t *testing.T) v1.Image {
 	return img
 }
 
+// imageFixtureDir is t.TempDir for an image the test reads. stereoscope
+// v0.1.23 never closes the source a layer is read from (layer.go,
+// uncompressedLayerCache) or the file its OCI archive provider opens, so on
+// Windows the fixture stays locked and t.TempDir's cleanup fails the test.
+// Removal is best effort for that reason; a GC first lets finalizers close
+// what they can.
+func imageFixtureDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ossprey-image-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		runtime.GC()
+		if err := os.RemoveAll(dir); err != nil {
+			t.Logf("leaving %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
 // writeDockerArchive writes the fixture as a `docker save` tarball.
 func writeDockerArchive(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "image.tar")
+	path := filepath.Join(imageFixtureDir(t), "image.tar")
 	tag, err := name.NewTag("ossprey/fixture:test")
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +147,7 @@ func TestCatalogImageReadsInstalledPackagesFromAnArchive(t *testing.T) {
 }
 
 func TestCatalogImageReadsAnOCILayoutDirectory(t *testing.T) {
-	dir := t.TempDir()
+	dir := imageFixtureDir(t)
 	lp, err := layout.Write(dir, empty.Index)
 	if err != nil {
 		t.Fatal(err)
