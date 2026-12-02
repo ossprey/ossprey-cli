@@ -37,16 +37,26 @@ func TestPrecommitUnavailablePolicy(t *testing.T) {
 		{name: "default warns", code: 0,
 			want: []string{"ossprey: warning: rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware: known-malware data could not be read"}, wantNot: []string{"commit blocked"}},
 		{name: "env block", env: "block", code: 2,
-			want: []string{"commit blocked", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware", "OSSPREY_ON_UNAVAILABLE=warn"}},
+			want:    []string{"commit blocked", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware", "set OSSPREY_ON_UNAVAILABLE=warn"},
+			wantNot: []string{"--on-unavailable"}},
+		{name: "flag block names the flag", flag: "block", code: 2,
+			want:    []string{"commit blocked", "run the hook with --on-unavailable=warn"},
+			wantNot: []string{"OSSPREY_ON_UNAVAILABLE"}},
+		{name: "flag block wins over env warn", flag: "block", env: "warn", code: 2,
+			want:    []string{"commit blocked", "--on-unavailable=warn"},
+			wantNot: []string{"OSSPREY_ON_UNAVAILABLE"}},
 		{name: "env warn", env: "warn", code: 0,
 			want: []string{"ossprey: warning: rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware"}, wantNot: []string{"commit blocked"}},
 		{name: "allow is quiet", env: "allow", code: 0},
 		{name: "allow verbose names it", env: "allow", verbose: true, code: 0,
 			want: []string{"was not checked for malware", "OSSPREY_ON_UNAVAILABLE=allow", "1 staged package(s) checked"}},
+		{name: "flag allow verbose names the flag", flag: "allow", env: "block", verbose: true, code: 0,
+			want: []string{"(--on-unavailable=allow)"}, wantNot: []string{"OSSPREY_ON_UNAVAILABLE"}},
 		{name: "flag wins over env", flag: "warn", env: "block", code: 0, want: []string{"ossprey: warning:"}},
 		{name: "typo blocks, named", env: "of", code: 2,
 			want: []string{`OSSPREY_ON_UNAVAILABLE: "of" is not an unavailable policy`, "treating it as block", "commit blocked"}},
-		{name: "flag typo blocks, named", flag: "nope", code: 2, want: []string{"--on-unavailable:", "commit blocked"}},
+		{name: "flag typo blocks, named", flag: "nope", code: 2,
+			want: []string{"--on-unavailable:", "commit blocked", "--on-unavailable=warn"}, wantNot: []string{"OSSPREY_ON_UNAVAILABLE=warn"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,23 +97,36 @@ func TestPrecommitIgnoresAPolicyTypoWhenNothingIsUnavailable(t *testing.T) {
 }
 
 // Malware always refuses the commit with exit 1, whatever the unavailable
-// policy, and names the unchecked packages beside it, allow included.
+// policy, and names the unchecked packages beside it, allow included. It never
+// advises changing the policy, since that would not let the commit through.
 func TestPrecommitMalwareBlocksUnderEveryUnavailablePolicy(t *testing.T) {
-	for _, policy := range []string{"", "warn", "allow", "block"} {
-		t.Run("policy="+policy, func(t *testing.T) {
-			t.Setenv("OSSPREY_ON_UNAVAILABLE", policy)
+	cases := []struct{ name, flag, env string }{
+		{name: "default"},
+		{name: "env warn", env: "warn"},
+		{name: "env allow", env: "allow"},
+		{name: "env block", env: "block"},
+		{name: "flag block", flag: "block"},
+		{name: "env typo", env: "of"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OSSPREY_ON_UNAVAILABLE", tc.env)
 			stubPrecommit(t, twoStagedPackages(), answer(client.MalwareCheck{
 				Malicious:   []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "exfiltrates env vars"}},
 				Unavailable: railsUnavailable,
 			}))
 			var out bytes.Buffer
-			if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
+			if code := runPrecommit(context.Background(), "https://api.test", "key", tc.flag, false, &out); code != 1 {
 				t.Fatalf("exit = %d, want 1; output:\n%s", code, out.String())
 			}
+			got := out.String()
 			for _, w := range []string{"commit blocked — known malicious package(s) staged", "rails@7.1.0 (gem, from Gemfile.lock) was not checked for malware"} {
-				if !strings.Contains(out.String(), w) {
-					t.Errorf("output lacks %q:\n%s", w, out.String())
+				if !strings.Contains(got, w) {
+					t.Errorf("output lacks %q:\n%s", w, got)
 				}
+			}
+			if strings.Contains(got, "=warn to let it through") {
+				t.Errorf("advised changing the unavailable policy beside a malware block:\n%s", got)
 			}
 		})
 	}
