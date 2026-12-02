@@ -49,6 +49,9 @@ type Package struct {
 	Trusted bool
 	// Qualifiers are purl qualifiers marking a git or private-registry crate.
 	Qualifiers map[string]string
+	// Layers are the image layer digests a package's files came from; set only
+	// by CatalogImage.
+	Layers []string
 }
 
 // Options tunes a Catalog run.

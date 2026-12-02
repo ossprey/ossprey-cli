@@ -393,3 +393,26 @@ func TestScanRejectsNegativeDepth(t *testing.T) {
 		t.Fatalf("scan --depth -1: err = %v, want a --depth error", err)
 	}
 }
+
+func TestScanImageFlagsAreRefusedTogetherWithAPathOrWithoutAnImage(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{".", "--image", "alpine:3", "--dry-run-safe"}, "mutually exclusive"},
+		{[]string{"--image-source", "registry", "--dry-run-safe"}, "--image-source needs --image"},
+		{[]string{"--image-platform", "linux/arm64", "--dry-run-safe"}, "--image-platform needs --image"},
+		{[]string{"--image", "alpine:3", "--image-source", "tarball", "--dry-run-safe"}, "is not one of"},
+		{[]string{"--image", "alpine:3", "--depth", "1", "--dry-run-safe"}, "none of the others can be"},
+	}
+	for _, c := range cases {
+		cmd := newScanCmd()
+		cmd.SetArgs(c.args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("scan %v: err = %v, want one containing %q", c.args, err, c.want)
+		}
+	}
+}

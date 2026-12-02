@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,11 +176,14 @@ func newScanCmd() *cobra.Command {
 		monitorID       string
 		timeout         time.Duration
 		depth           int
+		imageRef        string
+		imageSource     string
+		imagePlatform   string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "scan [path]",
-		Short: "Catalogue a directory and emit an OSSBOM",
+		Use:   "scan [path | --image REF]",
+		Short: "Catalogue a directory or container image and emit an OSSBOM",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if skipCI || env.SkipCI() {
@@ -214,6 +218,13 @@ func newScanCmd() *cobra.Command {
 			path := "."
 			if len(args) == 1 {
 				path = args[0]
+			}
+			if err := checkImageFlags(cmd, imageRef, len(args) == 1); err != nil {
+				return err
+			}
+			target := path
+			if imageRef != "" {
+				target = imageRef
 			}
 
 			// --local owns stdout and never reaches a verdict, so there is no
@@ -270,6 +281,10 @@ func newScanCmd() *cobra.Command {
 				catalogued = progress.Catalog(progressOut)
 			}
 
+			var imageProgress io.Writer
+			if verbose || env.Verbose() {
+				imageProgress = progressOut
+			}
 			sbom, err := scan.Run(cmd.Context(), scan.Options{
 				Path:              path,
 				Verbose:           verbose,
@@ -277,6 +292,10 @@ func newScanCmd() *cobra.Command {
 				Timeout:           scanTimeout(timeout),
 				MaxDepth:          maxDepth,
 				Trust:             loadTrust(os.Stderr),
+				Image:             imageRef,
+				ImageSource:       imageSource,
+				ImagePlatform:     imagePlatform,
+				Progress:          imageProgress,
 			})
 			catalogued()
 			if err != nil {
@@ -284,7 +303,7 @@ func newScanCmd() *cobra.Command {
 				// cataloguing failure is reported and shrugged off rather than
 				// turned into a non-zero exit somebody has to chase.
 				if passiveMode {
-					fmt.Fprintf(os.Stderr, "ossprey: warning: could not catalogue %s: %v\n", path, err)
+					fmt.Fprintf(os.Stderr, "ossprey: warning: could not catalogue %s: %v\n", target, err)
 					return nil
 				}
 				return err
@@ -384,6 +403,9 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noVersionLookup, "no-version-lookup", false, "don't query the registry to resolve unpinned dependencies; leave them versionless")
 	cmd.Flags().IntVar(&depth, "depth", 0, "read only this many directory levels: 1 is the scanned directory's own files (or OSSPREY_SCAN_DEPTH; 0 disables)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "give up cataloging after this long and emit what resolved (or OSSPREY_SCAN_TIMEOUT; 0 disables)")
+	cmd.Flags().StringVar(&imageRef, "image", "", "scan a container image (registry reference, local image, OCI/Docker archive or OCI layout) instead of a directory")
+	cmd.Flags().StringVar(&imageSource, "image-source", "", "where --image is read from: "+strings.Join(scan.ImageSources, ", ")+" (default: detect)")
+	cmd.Flags().StringVar(&imagePlatform, "image-platform", "", "platform of a multi-arch --image, e.g. linux/arm64 (default: the host's)")
 	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().BoolVar(&skipCI, "skip-ci", false, "skip the Ossprey scan entirely and exit 0 (or OSSPREY_SKIP_CI env var)")
@@ -400,8 +422,31 @@ func newScanCmd() *cobra.Command {
 	// malicious first: passing both silently ran the opposite of what
 	// --dry-run-safe asked for.
 	cmd.MarkFlagsMutuallyExclusive("dry-run-safe", "dry-run-malicious")
+	// --depth limits a directory walk; an image has no tree to limit.
+	cmd.MarkFlagsMutuallyExclusive("image", "depth")
 
 	return cmd
+}
+
+// checkImageFlags refuses --image beside a path, and the image options
+// without --image, so a scan never quietly reads something other than what
+// was named.
+func checkImageFlags(cmd *cobra.Command, image string, hasPath bool) error {
+	if image == "" {
+		for _, f := range []string{"image-source", "image-platform"} {
+			if cmd.Flags().Changed(f) {
+				return fmt.Errorf("--%s needs --image", f)
+			}
+		}
+		return nil
+	}
+	if hasPath {
+		return errors.New("--image and a path are mutually exclusive: scan one or the other")
+	}
+	if s, _ := cmd.Flags().GetString("image-source"); s != "" && !slices.Contains(scan.ImageSources, s) {
+		return fmt.Errorf("--image-source %q is not one of %s", s, strings.Join(scan.ImageSources, ", "))
+	}
+	return nil
 }
 
 // resolveGitHubFn pins a github check to a commit. A test seam.
