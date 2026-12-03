@@ -386,6 +386,38 @@ func TestPdmLockLocals(t *testing.T) {
 	}
 }
 
+func TestFirstImageLeavesNoDirectoryALoadMakesAfterTheDeadline(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	type made struct {
+		dir string
+		err error
+	}
+	late := make(chan made, 1)
+	slow := fake(func(tmp *stfile.TempDirGenerator) (*image.Image, error) {
+		close(started)
+		<-release // the deadline passes before the load asks for its directory
+		dir, err := tmp.NewDirectory("late")
+		late <- made{dir, err}
+		return nil, err
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := firstImage(ctx, "app.tar", []imageProvider{slow})
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the context's error", err)
+	}
+	close(release)
+	if m := <-late; m.err == nil {
+		_ = os.RemoveAll(filepath.Dir(m.dir))
+		t.Errorf("NewDirectory made %s after the deadline, which a CLI exiting first would leave behind", m.dir)
+	}
+}
+
 // fakeProvider is a stereoscope provider whose Provide runs fn.
 type fakeProvider struct {
 	tmp *stfile.TempDirGenerator

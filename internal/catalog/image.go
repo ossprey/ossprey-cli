@@ -306,7 +306,12 @@ func firstImage(ctx context.Context, ref string, providers []imageProvider) (*im
 		// A provider whose image fails to read cleans up the generator it was
 		// given, and a shared generator keeps its deleted root, so the next
 		// provider could create no directory of its own.
-		p := mk(tmp.NewGenerator())
+		gen, err := rootedGenerator(tmp)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		p := mk(gen)
 		img, abandoned, err := provide(ctx, p, tmp)
 		if abandoned {
 			return nil, ImageInfo{}, nil, fmt.Errorf("could not read image %q within the scan deadline: %w", ref, err)
@@ -326,6 +331,18 @@ func firstImage(ctx context.Context, ref string, providers []imageProvider) (*im
 		errs = append(errs, err)
 	}
 	return nil, ImageInfo{}, nil, fmt.Errorf("could not read image %q: %w", ref, errors.Join(errs...))
+}
+
+// rootedGenerator returns a child of tmp whose root directory already exists.
+// stereoscope's providers only call NewDirectory, which then just reads the
+// root, so provide can remove it while a load runs without a data race, and a
+// directory the load asks for after that fails instead of outliving the CLI.
+func rootedGenerator(tmp *stfile.TempDirGenerator) (*stfile.TempDirGenerator, error) {
+	gen := tmp.NewGenerator()
+	if _, err := gen.NewDirectory("root"); err != nil {
+		return nil, fmt.Errorf("image temp dir: %w", err)
+	}
+	return gen, nil
 }
 
 // provide runs p until it supplies an image or ctx ends. stereoscope reads a
