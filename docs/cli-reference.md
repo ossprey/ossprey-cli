@@ -5,7 +5,7 @@ Every command, flag and credential the CLI understands.
 | Command | What it does |
 |---------|--------------|
 | [`ossprey init [path]`](init.md) | Set up a project: log in, create an API key, scan with it. |
-| [`ossprey scan [path]`](#scan) | Catalogue a directory, submit the OSSBOM, fail on malware. `path` defaults to `.`. |
+| [`ossprey scan [path]`](#scan) | Catalogue a directory, submit the OSSBOM, fail on malware. `path` defaults to `.`. With [`--image <ref>`](#scanning-a-container-image), a container image instead. |
 | [`ossprey check -e <pypi\|npm\|cargo\|github> <pkg>...`](#check--scan-named-packages) | Check packages, or a GitHub repo at a commit, by name, no project needed. |
 | [`ossprey npm\|npx\|pnpm\|yarn\|bun\|bunx\|pip\|pip3\|poetry\|uv\|uvx ...`](forwarder.md) | Check, then run the real package manager. Blocks the install on malware. |
 | [`ossprey git clone\|pull ...`](git.md) | Check a public GitHub repo, then run git. Blocks on malware. |
@@ -120,6 +120,7 @@ a `verdict`, only when the scan actually reached one.
 
 ```
 ossprey scan [path] [flags]
+ossprey scan --image <ref> [flags]
 ```
 
 `path` defaults to the current directory.
@@ -132,6 +133,9 @@ ossprey scan [path] [flags]
 | `--no-version-lookup` | Don't query the registry to resolve unpinned dependencies; leave them versionless. |
 | `--depth <n>` | Read only `<n>` directory levels: `1` is the scanned directory's own files, `2` adds its immediate subdirectories. `0` (the default) reads the whole tree. So does a value over 256. Also settable as `OSSPREY_SCAN_DEPTH`; a typed `--depth 0` overrides it. |
 | `--timeout <dur>` | Give up cataloguing after this long and emit whatever resolved (or `OSSPREY_SCAN_TIMEOUT`). Off by default. |
+| `--image <ref>` | Scan a container image instead of a directory: a registry reference, a local image, an archive or an OCI layout. Cannot be combined with `path` or `--depth`. See [below](#scanning-a-container-image). |
+| `--image-source <src>` | Where `--image` is read from: `registry`, `docker`, `podman`, `archive` or `oci-dir`. Detected when omitted. |
+| `--image-platform <os/arch>` | Which image of a multi-arch `--image` to scan, such as `linux/arm64`. When omitted, a registry image defaults to `linux` on the host's CPU architecture (`linux/amd64` on a Windows or macOS amd64 host, so name `windows/amd64` to scan a Windows image), and a Docker or Podman image to whatever the daemon picks. Only for a registry or daemon image: it is refused for an archive or OCI layout, which hold the image they hold. |
 | `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |
@@ -141,6 +145,68 @@ ossprey scan [path] [flags]
 | `--skip-ci` | Skip the Ossprey scan entirely and exit 0. Also settable as `OSSPREY_SKIP_CI=1`. |
 | `--passive` | Submit the scan for the dashboard and return immediately, without waiting for a verdict. Always exits 0, even if the submission fails. Also settable as `OSSPREY_PASSIVE=1`. |
 | `--monitor <id>` | Submit passively through a monitor's id, needing no login and no API key. Implies `--passive`. Also settable as `OSSPREY_MONITOR_ID`. |
+
+### Scanning a container image
+
+```
+ossprey scan --image ghcr.io/acme/api:1.4.2                 # pulled from its registry
+ossprey scan --image api:dev --image-source docker          # from the Docker daemon
+ossprey scan --image api.tar --image-source archive         # docker save or OCI tarball
+ossprey scan --image ./api-oci --image-source oci-dir       # OCI image layout directory
+```
+
+The image's filesystem is read layer by layer and catalogued for what is
+installed in it:
+
+- Python packages installed in `site-packages` or `dist-packages` (their
+  `.dist-info` or `.egg-info` metadata).
+- npm packages installed in any `node_modules`, the global ones included.
+- Rust crates compiled into binaries built with
+  [`cargo auditable`](https://github.com/rust-secure-code/cargo-auditable).
+  A crate recorded as coming from git or a registry other than crates.io is
+  left out with a warning, since the binary does not record where.
+- Packages pinned by lockfiles the image carries (`package-lock.json`,
+  `yarn.lock`, `poetry.lock`, `uv.lock`, pinned `requirements*.txt`,
+  `Cargo.lock`), except a lockfile inside an installed package, which
+  describes that package's own development, not the image.
+
+Operating-system packages (apk, dpkg, rpm) are not catalogued: the scan
+covers the same ecosystems as a directory scan. The image's own application
+(a `package.json` or `pyproject.toml` outside an install directory) is left
+out, as a project's own manifest is from a directory scan. Nothing in the
+image is run, and no package manager is called: a versionless entry is left
+out rather than resolved to the latest release.
+
+Without `--image-source`, a path that exists on disk is read as an archive
+(a file) or an OCI layout (a directory). Anything else is looked up in the
+Docker daemon, then Podman, then pulled from its registry; the daemon pulls
+an image it does not have yet. Name the source to skip that search.
+
+`--timeout` stops the scan waiting for an archive or OCI layout that is
+still loading, and the scan fails, but the load itself cannot be
+interrupted. Its temporary files under `ossprey-image-*` in the system temp
+directory are removed at the deadline and again when the load ends. On
+Windows a file the load still holds open cannot be removed at the deadline,
+so if the CLI exits first that file is left for the system's temp cleanup.
+
+[Trusted sources](trust.md) apply, more narrowly than on a directory: an
+npm scope still counts, but a registry counts only for a package that every
+lockfile in the image records from it and that is not also installed (an
+installed copy records no source), and never for a crate, since the image's
+cargo configuration is not read.
+
+Registry credentials come from `~/.docker/config.json` and the credential
+helpers it names, as `docker login` leaves them. For an airgapped machine,
+`docker save` (or `skopeo copy … oci-archive:…`) the image where the
+registry is reachable and scan the tarball with `--image-source archive`,
+which needs no network until the OSSBOM is submitted.
+
+The OSSBOM has the same shape as a directory scan's: `env.path` holds the
+image reference as typed, each component's `location` its path inside the
+image, and its `metadata.layers` the digests of the layers its files came
+from. Exit codes are the same too: `0` clean, `1` malware, `2` when the image
+cannot be read or the scan errors. Pulling and unpacking a large image takes
+a while; `-v` prints which source supplied the image and its digest.
 
 ## `check` — scan named packages
 

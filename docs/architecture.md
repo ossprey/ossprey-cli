@@ -12,12 +12,15 @@ not recognise (or that `OSSPREY_SKIP_CI` disables) never enter this pipeline at
 all.
 
 Nothing here installs anything. The one exception is the resolver step marked
-below, which runs only when a manifest ships without a lockfile.
+below, which runs only when a manifest ships without a lockfile. An image scan
+never reaches it: an image holds installed packages, so it is read, not
+resolved.
 
 ```mermaid
 flowchart LR
     subgraph sources["Where the packages come from"]
         A["scan &lt;path&gt;<br/>catalog the project"]
+        A2["scan --image &lt;ref&gt;<br/>catalog an image"]
         B["check -e npm &lt;pkg&gt;<br/>packages named on the CLI"]
         C["npm install &lt;pkg&gt;<br/>forwarder"]
     end
@@ -26,6 +29,8 @@ flowchart LR
     D -. "no lockfile" .-> E["uv / npm resolvers<br/>resolve ranges to versions"]
     E --> R
     D --> R["Cargo source + config check<br/>(internal/catalog, crates only)"]
+    A2 --> D2["internal/catalog image<br/>installed packages + lockfiles<br/>(registry, daemon or archive)"]
+    D2 --> T
     R --> T{"trusted source?<br/>(internal/trust)"}
     T -- "yes" --> X["dropped: not checked, not sent"]
     T -- "no" --> F["OSSBOM"]
