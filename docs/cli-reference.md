@@ -182,6 +182,13 @@ Without `--image-source`, a path that exists on disk is read as an archive
 Docker daemon, then Podman, then pulled from its registry; the daemon pulls
 an image it does not have yet. Name the source to skip that search.
 
+`--timeout` stops the scan waiting for an archive or OCI layout that is
+still loading, and the scan fails, but the load itself cannot be
+interrupted. Its temporary files under `ossprey-image-*` in the system temp
+directory are removed at the deadline and again when the load ends. On
+Windows a file the load still holds open cannot be removed at the deadline,
+so if the CLI exits first that file is left for the system's temp cleanup.
+
 [Trusted sources](trust.md) apply, more narrowly than on a directory: an
 npm scope still counts, but a registry counts only for a package that every
 lockfile in the image records from it and that is not also installed (an
