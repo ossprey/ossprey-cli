@@ -330,9 +330,10 @@ func firstImage(ctx context.Context, ref string, providers []imageProvider) (*im
 
 // provide runs p until it supplies an image or ctx ends. stereoscope reads a
 // local archive or layout without looking at ctx, and its layer reading cannot
-// be interrupted, so on a deadline provide stops waiting and reports abandoned:
-// the load carries on until it finishes (or the process exits), and then its
-// image and every directory under tmp are removed.
+// be interrupted, so on a deadline provide stops waiting and reports abandoned.
+// tmp is removed at once, so a CLI that exits before the load does leaves no
+// directory behind (the load then fails its writes), and again when the load
+// ends, for what it wrote where a file still open could not be removed.
 func provide(ctx context.Context, p image.Provider, tmp *stfile.TempDirGenerator) (*image.Image, bool, error) {
 	type result struct {
 		img *image.Image
@@ -347,6 +348,7 @@ func provide(ctx context.Context, p image.Provider, tmp *stfile.TempDirGenerator
 	case r := <-done:
 		return r.img, false, r.err
 	case <-ctx.Done():
+		_ = tmp.Cleanup()
 		go func() {
 			r := <-done
 			_ = r.img.Cleanup()

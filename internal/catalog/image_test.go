@@ -440,7 +440,11 @@ func TestFirstImageStopsWaitingAtTheDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("firstImage kept waiting on a load past the deadline")
 	}
-	// The abandoned load is cleaned up once it finishes.
+	// Its directories go at once, so an exit before the load ends leaves none.
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s still exists after the deadline (stat err %v)", dir, err)
+	}
+	// And again once the load finishes.
 	close(release)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
