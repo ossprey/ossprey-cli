@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -61,6 +62,10 @@ type ImageInfo struct {
 // ErrImageSource is returned for an ImageOptions.Source not in ImageSources.
 var ErrImageSource = errors.New("unknown image source")
 
+// ErrImagePlatform is returned when a platform is asked of an archive or an
+// OCI layout, whose readers cannot select one.
+var ErrImagePlatform = errors.New("a platform can be selected only for a registry or daemon image")
+
 // CatalogImage returns the Python, JavaScript and Rust packages in a container
 // image's squashed filesystem.
 //
@@ -94,10 +99,16 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 		{rust.NewAuditBinaryCataloger(), false},
 		{python.NewPackageCataloger(pyCfg), true},
 		{javascript.NewLockCataloger(jsCfg), true},
+		// npm-shrinkwrap.json and v1 nested dependencies, which syft skips.
+		{imageNpmLockCataloger{}, true},
 		{rust.NewCargoLockCataloger(), true},
 	}
 
+	read := resolverReader(resolver)
+	locks := newNpmLockClassifierFrom(read)
+	pins := newRequirementPinsFrom(read)
 	seen := map[string]int{}
+	vetoed := map[int]bool{} // a sighting with no recorded registry: never trusted by registry
 	var out []Package
 	for _, c := range catalogers {
 		pkgs, _, err := c.Catalog(ctx, resolver)
@@ -109,7 +120,16 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 			if t == "" || !keepImagePackage(ctx, p, c.declared) {
 				continue
 			}
-			if t == "cargo" && !validCargoComponent(p.Name, p.Version) {
+			// The root project or a workspace member, read back from its lockfile.
+			if c.declared && isUnpublishedNpmLockEntry(p, locks) {
+				continue
+			}
+			// Syft truncates PEP 440 versions it reads out of a requirements file.
+			version := p.Version
+			if v, ok := pins.versionFor(p); ok {
+				version = v
+			}
+			if t == "cargo" && !validCargoComponent(p.Name, version) {
 				warn.Add(ctx, cargoDropEntry("image", cargoDropReason(p.Name), p.Name))
 				continue
 			}
@@ -120,30 +140,58 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 			}
 			registry := registryOf(p)
 			for _, qualifiers := range marks {
-				key := dedupKey(t, p.Name, p.Version) + qualifierKey(qualifiers)
-				if i, ok := seen[key]; ok {
-					out[i].Locations = mergeUnique(out[i].Locations, locations(p))
-					out[i].Layers = mergeUnique(out[i].Layers, layers(p))
-					out[i].Registries = mergeUnique(out[i].Registries, []string{registry})
+				key := dedupKey(t, p.Name, version) + qualifierKey(qualifiers)
+				i, ok := seen[key]
+				if !ok {
+					i = len(out)
+					seen[key] = i
+					out = append(out, Package{
+						Name:       p.Name,
+						Version:    version,
+						Type:       t,
+						Source:     []string{c.Name()},
+						Qualifiers: qualifiers,
+					})
+				}
+				out[i].Locations = mergeUnique(out[i].Locations, locations(p))
+				out[i].Layers = mergeUnique(out[i].Layers, layers(p))
+				// Trust needs every sighting's provenance: an installed copy
+				// records none, and a lockfile elsewhere naming the same release
+				// on a trusted index says nothing about where that copy came from.
+				if registry == "" || vetoed[i] {
+					vetoed[i] = true
+					out[i].Registries = nil
 					continue
 				}
-				seen[key] = len(out)
-				out = append(out, Package{
-					Name:       p.Name,
-					Version:    p.Version,
-					Type:       t,
-					Source:     []string{c.Name()},
-					Locations:  locations(p),
-					Layers:     layers(p),
-					Registries: mergeUnique(nil, []string{registry}),
-					Qualifiers: qualifiers,
-				})
+				out[i].Registries = mergeUnique(out[i].Registries, []string{registry})
 			}
 		}
 	}
 
+	for i := range out {
+		// Cargo can fetch a locked crate from a source a cargo config replaces
+		// the lock's registry with, and the image's configs are not read, so no
+		// crate is trusted by registry here.
+		if out[i].Type == "cargo" {
+			out[i].Registries = nil
+		}
+	}
 	markTrustedPackages(out, opts.Trust)
 	return out, info, nil
+}
+
+// resolverReader reads a file out of the image through r, within maxImageReadBytes.
+func resolverReader(r file.Resolver) fileReader {
+	return func(realPath string) ([]byte, error) {
+		locs, err := r.FilesByPath(realPath)
+		if err != nil {
+			return nil, err
+		}
+		if len(locs) == 0 {
+			return nil, fmt.Errorf("%s: %w", realPath, fs.ErrNotExist)
+		}
+		return readLocation(r, locs[0], maxImageReadBytes)
+	}
 }
 
 // imageCataloger is a syft cataloger plus whether it reads declarations
@@ -268,6 +316,15 @@ func imageProviders(tmp *stfile.TempDirGenerator, ref, src string, platform *ima
 	archive := func() []image.Provider {
 		return []image.Provider{docker.NewArchiveProvider(tmp, ref), oci.NewArchiveProvider(tmp, ref)}
 	}
+	// stereoscope's archive and OCI layout readers take no platform: they read
+	// the one image a tarball holds, or fail on a multi-platform layout, so a
+	// requested platform would be silently ignored rather than honoured.
+	local := func(ps []image.Provider) ([]image.Provider, error) {
+		if platform != nil {
+			return nil, fmt.Errorf("%w: %s is read from disk, which cannot select one", ErrImagePlatform, ref)
+		}
+		return ps, nil
+	}
 	switch src {
 	case ImageSourceRegistry:
 		return []image.Provider{registry()}, nil
@@ -276,15 +333,15 @@ func imageProviders(tmp *stfile.TempDirGenerator, ref, src string, platform *ima
 	case ImageSourcePodman:
 		return []image.Provider{podman.NewDaemonProvider(tmp, ref, platform)}, nil
 	case ImageSourceArchive:
-		return archive(), nil
+		return local(archive())
 	case ImageSourceOCIDir:
-		return []image.Provider{oci.NewDirectoryProvider(tmp, ref)}, nil
+		return local([]image.Provider{oci.NewDirectoryProvider(tmp, ref)})
 	case "":
 		if fi, err := os.Stat(ref); err == nil {
 			if fi.IsDir() {
-				return []image.Provider{oci.NewDirectoryProvider(tmp, ref)}, nil
+				return local([]image.Provider{oci.NewDirectoryProvider(tmp, ref)})
 			}
-			return archive(), nil
+			return local(archive())
 		}
 		return []image.Provider{
 			docker.NewDaemonProvider(tmp, ref, platform),

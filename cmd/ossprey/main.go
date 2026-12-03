@@ -432,6 +432,10 @@ func newScanCmd() *cobra.Command {
 // without --image, so a scan never quietly reads something other than what
 // was named.
 func checkImageFlags(cmd *cobra.Command, image string, hasPath bool) error {
+	// An unset variable in `--image "$REF"` must not quietly scan the directory.
+	if image == "" && cmd.Flags().Changed("image") {
+		return errors.New("--image is empty: name an image reference, archive or OCI layout")
+	}
 	if image == "" {
 		for _, f := range []string{"image-source", "image-platform"} {
 			if cmd.Flags().Changed(f) {

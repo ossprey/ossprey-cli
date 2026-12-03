@@ -404,6 +404,8 @@ func TestScanImageFlagsAreRefusedTogetherWithAPathOrWithoutAnImage(t *testing.T)
 		{[]string{"--image-platform", "linux/arm64", "--dry-run-safe"}, "--image-platform needs --image"},
 		{[]string{"--image", "alpine:3", "--image-source", "tarball", "--dry-run-safe"}, "is not one of"},
 		{[]string{"--image", "alpine:3", "--depth", "1", "--dry-run-safe"}, "none of the others can be"},
+		{[]string{"--image", "", "--dry-run-safe"}, "--image is empty"},
+		{[]string{"--image=", "--dry-run-safe"}, "--image is empty"},
 	}
 	for _, c := range cases {
 		cmd := newScanCmd()

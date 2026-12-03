@@ -3,7 +3,6 @@ package catalog
 import (
 	"bufio"
 	"bytes"
-	"os"
 	"regexp"
 	"strings"
 
@@ -34,13 +33,18 @@ import (
 // Files are parsed at most once per Catalog run (cache keyed by path). Not safe
 // for concurrent use — Catalog consumes cataloger output serially.
 type requirementPins struct {
-	root  string
-	cache map[string]map[string][]string // requirements file abs path -> canonical name -> versions
+	read  fileReader
+	cache map[string]map[string][]string // requirements file path -> canonical name -> versions
 }
 
 // newRequirementPins returns a corrector for the requirements files under root.
 func newRequirementPins(root string) *requirementPins {
-	return &requirementPins{root: root, cache: map[string]map[string][]string{}}
+	return newRequirementPinsFrom(hostReader(root))
+}
+
+// newRequirementPinsFrom returns a corrector reading requirements files with read.
+func newRequirementPinsFrom(read fileReader) *requirementPins {
+	return &requirementPins{read: read, cache: map[string]map[string][]string{}}
 }
 
 // versionFor returns the version p's requirements file pins for it, and whether
@@ -52,7 +56,7 @@ func (r *requirementPins) versionFor(p pkg.Package) (string, bool) {
 	}
 	name := canonicalPackageName(p.Name)
 	for _, l := range p.Locations.ToSlice() {
-		if v, ok := matchPin(r.pins(hostPath(r.root, l.RealPath))[name], p.Version); ok {
+		if v, ok := matchPin(r.pins(l.RealPath)[name], p.Version); ok {
 			return v, true
 		}
 	}
@@ -98,7 +102,7 @@ func (r *requirementPins) pins(path string) map[string][]string {
 	if pins, ok := r.cache[path]; ok {
 		return pins
 	}
-	data, err := os.ReadFile(path)
+	data, err := r.read(path)
 	if err != nil {
 		r.cache[path] = nil // unreadable: keep syft's version, don't retry
 		return nil

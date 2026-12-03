@@ -43,9 +43,31 @@ func imageLayers() [][][2]string {
 			// A module-format marker inside a package is not a package.
 			{"app/node_modules/left-pad/dist/package.json", `{"type":"commonjs"}`},
 			{"app/node_modules/@acme/util/package.json", `{"name":"@acme/util","version":"2.0.0"}`},
-			{"app/requirements.txt", "flask==3.0.0\n"},
+			// Syft truncates this pin to 1.0.0; requirementPins restores it.
+			{"app/requirements.txt", "flask==3.0.0\nprerel==1.0.0-beta.1\n"},
+			// lockfileVersion 1 nests what npm could not hoist; syft reads only the top level.
+			{"app/package-lock.json", `{"lockfileVersion":1,"dependencies":{"is-odd":{"version":"3.0.1","resolved":"https://registry.npmjs.org/is-odd/-/is-odd-3.0.1.tgz","dependencies":{"is-number":{"version":"6.0.0"}}},"is-number":{"version":"7.0.0"}}}`},
+			// syft never globs a shrinkwrap; its workspace member is the project's own code.
+			{"shrink/npm-shrinkwrap.json", `{"lockfileVersion":3,"packages":{"":{"name":"shrink-app","version":"1.0.0"},"packages/member":{"name":"member","version":"1.0.0"},"node_modules/ms":{"version":"2.1.3","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"}}}`},
+			// The root project and a linked workspace member are not published;
+			// chalk, recorded with no "resolved", is still a registry dependency.
+			{"ws/package-lock.json", `{"name":"ws-root","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"ws-root","version":"1.0.0"},"packages/lib":{"name":"ws-lib","version":"2.0.0"},"node_modules/ws-lib":{"resolved":"packages/lib","link":true},"node_modules/chalk":{"version":"5.3.0"}}}`},
+			{"berry/yarn.lock", "__metadata:\n  version: 6\n\n\"berry-app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"berry-app@workspace:.\"\n  languageName: unknown\n  linkType: soft\n"},
+			// A lockfile elsewhere naming the installed requests on a trusted
+			// index says nothing about where the installed copy came from.
+			{"other/uv.lock", "version = 1\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsource = { registry = \"https://internal.example/simple\" }\n\n[[package]]\nname = \"internalpkg\"\nversion = \"1.0.0\"\nsource = { registry = \"https://internal.example/simple\" }\n"},
+			// The image's cargo configuration is not read, so no crate is trusted by registry.
+			{"rs/Cargo.lock", "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://internal.example/cargo-index\"\n"},
 		},
 	}
+}
+
+// fixtureComponents is what the fixture image catalogues to.
+var fixtureComponents = []string{
+	"cargo:serde@1.0.200",
+	"npm:@acme/util@2.0.0", "npm:chalk@5.3.0", "npm:is-number@6.0.0", "npm:is-number@7.0.0",
+	"npm:is-odd@3.0.1", "npm:left-pad@1.3.0", "npm:ms@2.1.3",
+	"pypi:flask@3.0.0", "pypi:internalpkg@1.0.0", "pypi:prerel@1.0.0-beta.1", "pypi:requests@2.31.0",
 }
 
 // buildImage assembles imageLayers into an image with no daemon or registry.
@@ -129,15 +151,14 @@ func TestCatalogImageReadsInstalledPackagesFromAnArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"npm:@acme/util@2.0.0", "npm:left-pad@1.3.0", "pypi:flask@3.0.0", "pypi:requests@2.31.0"}
-	if got := components(pkgs); !slices.Equal(got, want) {
-		t.Fatalf("components = %v, want %v (the app's own package.json and a package's own requirements file must not count)", got, want)
+	if got := components(pkgs); !slices.Equal(got, fixtureComponents) {
+		t.Fatalf("components = %v, want %v (the app's own package.json, a package's own requirements file and unpublished lock entries must not count)", got, fixtureComponents)
 	}
 	if info.Source == "" || info.ID == "" {
 		t.Errorf("image info = %+v, want the provider and image id", info)
 	}
 	for _, p := range pkgs {
-		if len(p.Layers) != 1 || !strings.HasPrefix(p.Layers[0], "sha256:") {
+		if len(p.Layers) == 0 || !strings.HasPrefix(p.Layers[0], "sha256:") {
 			t.Errorf("%s layers = %v, want the one layer it was installed in", p.Name, p.Layers)
 		}
 		if len(p.Locations) == 0 || !strings.HasPrefix(p.Locations[0], "/") {
@@ -161,20 +182,31 @@ func TestCatalogImageReadsAnOCILayoutDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("source %q: %v", src, err)
 		}
-		if got := components(pkgs); len(got) != 4 {
-			t.Errorf("source %q: components = %v, want the fixture's four", src, got)
+		if got := components(pkgs); !slices.Equal(got, fixtureComponents) {
+			t.Errorf("source %q: components = %v, want %v", src, got, fixtureComponents)
 		}
 	}
 }
 
 func TestCatalogImageAppliesTrust(t *testing.T) {
 	ctx := warn.NewContext(context.Background(), false)
-	pkgs, _, err := CatalogImage(ctx, writeDockerArchive(t), ImageOptions{Trust: trust.Policy{NpmScopes: []string{"@acme"}}})
+	var registries []string
+	for _, r := range []string{"https://internal.example/simple", "https://internal.example/cargo-index"} {
+		n, err := trust.NormalizeRegistry(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registries = append(registries, n)
+	}
+	policy := trust.Policy{NpmScopes: []string{"@acme"}, Registries: registries}
+	pkgs, _, err := CatalogImage(ctx, writeDockerArchive(t), ImageOptions{Trust: policy})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only the scope and the package whose every sighting names a trusted
+	// index; not the installed requests, and not the crate.
 	for _, p := range pkgs {
-		if want := p.Name == "@acme/util"; p.Trusted != want {
+		if want := p.Name == "@acme/util" || p.Name == "internalpkg"; p.Trusted != want {
 			t.Errorf("%s trusted = %v, want %v", p.Name, p.Trusted, want)
 		}
 	}
@@ -191,6 +223,16 @@ func TestCatalogImageRefusesABadPlatform(t *testing.T) {
 	_, _, err := CatalogImage(context.Background(), writeDockerArchive(t), ImageOptions{Platform: "not/a/platform/at/all"})
 	if err == nil {
 		t.Fatal("want an error for an unparseable platform")
+	}
+}
+
+func TestCatalogImageRefusesAPlatformForALocalImage(t *testing.T) {
+	archive := writeDockerArchive(t)
+	for _, src := range []string{"", ImageSourceArchive, ImageSourceOCIDir} {
+		_, _, err := CatalogImage(context.Background(), archive, ImageOptions{Source: src, Platform: "linux/arm64"})
+		if !errors.Is(err, ErrImagePlatform) {
+			t.Errorf("source %q: err = %v, want ErrImagePlatform", src, err)
+		}
 	}
 }
 

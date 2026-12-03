@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -74,11 +76,51 @@ func parseNpmLockFile(path string, loc file.Location) ([]pkg.Package, error) {
 		}
 		return nil, err
 	}
+	return parseNpmLockContent(data, filepath.Base(path) == "npm-shrinkwrap.json", loc)
+}
+
+// maxImageReadBytes bounds a lockfile or requirements file read out of an image. JSON
+// decodes in linear time, so this is generous: real locks run to a few MB.
+const maxImageReadBytes = 64 << 20
+
+// imageNpmLockCataloger is NpmLockCataloger reading through the resolver
+// rather than host paths, for a container image, where nothing is on disk.
+type imageNpmLockCataloger struct{}
+
+func (imageNpmLockCataloger) Name() string { return "ossprey-npm-lock-cataloger" }
+
+func (imageNpmLockCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pkg.Package, []artifact.Relationship, error) {
+	var out []pkg.Package
+	var errs []error
+	for _, glob := range []string{"**/npm-shrinkwrap.json", "**/package-lock.json"} {
+		locs, err := resolver.FilesByGlob(glob)
+		if err != nil {
+			return out, nil, err
+		}
+		for _, loc := range locs {
+			if ctx.Err() != nil {
+				return out, nil, nil
+			}
+			data, err := readLocation(resolver, loc, maxImageReadBytes)
+			if err == nil {
+				var pkgs []pkg.Package
+				if pkgs, err = parseNpmLockContent(data, path.Base(loc.RealPath) == "npm-shrinkwrap.json", loc); err == nil {
+					out = append(out, pkgs...)
+					continue
+				}
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", loc.RealPath, err))
+		}
+	}
+	return out, nil, errors.Join(errs...)
+}
+
+// parseNpmLockContent emits the registry dependencies of one npm lockfile's content.
+func parseNpmLockContent(data []byte, shrinkwrap bool, loc file.Location) ([]pkg.Package, error) {
 	var doc npmLockDoc
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
-	shrinkwrap := filepath.Base(path) == "npm-shrinkwrap.json"
 
 	var out []pkg.Package
 	add := func(name, version, resolved string) {

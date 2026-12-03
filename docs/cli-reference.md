@@ -135,7 +135,7 @@ ossprey scan --image <ref> [flags]
 | `--timeout <dur>` | Give up cataloguing after this long and emit whatever resolved (or `OSSPREY_SCAN_TIMEOUT`). Off by default. |
 | `--image <ref>` | Scan a container image instead of a directory: a registry reference, a local image, an archive or an OCI layout. Cannot be combined with `path` or `--depth`. See [below](#scanning-a-container-image). |
 | `--image-source <src>` | Where `--image` is read from: `registry`, `docker`, `podman`, `archive` or `oci-dir`. Detected when omitted. |
-| `--image-platform <os/arch>` | Which image of a multi-arch `--image` to scan, such as `linux/arm64`. Defaults to the host's platform. |
+| `--image-platform <os/arch>` | Which image of a multi-arch `--image` to scan, such as `linux/arm64`. Defaults to the host's platform. Only for a registry or daemon image: it is refused for an archive or OCI layout, which hold the image they hold. |
 | `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |
@@ -181,6 +181,12 @@ Without `--image-source`, a path that exists on disk is read as an archive
 (a file) or an OCI layout (a directory). Anything else is looked up in the
 Docker daemon, then Podman, then pulled from its registry; the daemon pulls
 an image it does not have yet. Name the source to skip that search.
+
+[Trusted sources](trust.md) apply, more narrowly than on a directory: an
+npm scope still counts, but a registry counts only for a package that every
+lockfile in the image records from it and that is not also installed (an
+installed copy records no source), and never for a crate, since the image's
+cargo configuration is not read.
 
 Registry credentials come from `~/.docker/config.json` and the credential
 helpers it names, as `docker login` leaves them. For an airgapped machine,

@@ -565,7 +565,15 @@ containerd's client and the Singularity reader included. Do not swap either
 back for the library call without measuring `make build`. A lockfile inside
 a package sink is that package's own dev tree and is dropped
 (`keepImagePackage`), as `cargo vendor` locks are on disk; the image's own
-`package.json`/`pyproject.toml` is dropped as a root manifest is. OS packages
+`package.json`/`pyproject.toml` is dropped as a root manifest is. The
+directory scan's lockfile helpers (`requirementPins`, `npmLockClassifier`,
+`NpmLockCataloger`'s parser) read through a `fileReader`, so the image path
+runs them through the image resolver rather than host paths. Registry trust is
+stricter than on disk: any sighting without a recorded registry (every
+installed copy) vetoes it for that component, and crates get none, since the
+image's cargo configs are not read for source replacement. `--image-platform`
+is refused for an archive or OCI layout, whose stereoscope readers take no
+platform and would silently ignore it. OS packages
 (apk/dpkg/rpm) are not catalogued: `ossbomType` has no type for them, and
 the API contract would need one first.
 
