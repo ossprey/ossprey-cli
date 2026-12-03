@@ -232,13 +232,14 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 		}
 		fmt.Fprintln(w, "Remove the package(s) and re-stage, or bypass at your own risk with `git commit --no-verify`.")
 		// Malware always blocks, whatever the unavailable policy; the packages
-		// left unchecked are named beside it under every policy, allow included.
-		reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, true)
+		// left unchecked are named beside it under every policy, allow included,
+		// with no advice to change the policy, since that would not help.
+		reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, true, true)
 		return 1
 	}
 
 	unchecked := distinctPurls(res.Unavailable)
-	if code := reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose); code != 0 {
+	if code := reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose, false); code != 0 {
 		return code
 	}
 	if verbose {
@@ -250,15 +251,17 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 
 // reportUnavailable prints the packages /malware/check could not check,
 // worded for the policy (--on-unavailable, else OSSPREY_ON_UNAVAILABLE), and
-// returns 2 under block, 0 otherwise. The policy is read only when there is
+// returns 2 under block, 0 otherwise. Beside a malware block it names the
+// packages without advising a policy change, which would not let the commit
+// through; otherwise the advice names the setting the policy came from. The policy is read only when there is
 // something to report, so a typo never touches a commit the lookup answered
 // in full; an unreadable value is named and treated as block, as an
 // unreadable --on-too-large is an error, never a quiet fallback.
-func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPurl map[string]staged, flag string, verbose bool) int {
+func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPurl map[string]staged, flag string, verbose, malware bool) int {
 	if len(unavailable) == 0 {
 		return 0
 	}
-	policy, err := resolveUnavailablePolicy(flag)
+	policy, source, err := resolveUnavailablePolicy(flag)
 	if err != nil {
 		fmt.Fprintf(w, "ossprey: %v; treating it as block\n", err)
 		policy = scan.UnavailableBlock
@@ -275,7 +278,7 @@ func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPur
 	case scan.UnavailableAllow:
 		if verbose {
 			for _, u := range unavailable {
-				fmt.Fprintf(w, "ossprey: %s (%s=allow)\n", line(u), env.OnUnavailableEnv)
+				fmt.Fprintf(w, "ossprey: %s (%s=allow)\n", line(u), source)
 			}
 		}
 		return 0
@@ -284,25 +287,35 @@ func reportUnavailable(w io.Writer, unavailable []client.MalwareUnchecked, byPur
 	for _, u := range unavailable {
 		fmt.Fprintf(w, "  %s\n", line(u))
 	}
-	fmt.Fprintf(w, "Retry the commit, set %s=warn to let it through, or bypass at your own risk with `git commit --no-verify`.\n", env.OnUnavailableEnv)
+	if malware {
+		return 2
+	}
+	if source == env.OnUnavailableEnv {
+		fmt.Fprintf(w, "Retry the commit, set %s=warn to let it through, or bypass at your own risk with `git commit --no-verify`.\n", source)
+	} else {
+		fmt.Fprintf(w, "Retry the commit, run the hook with %s=warn to let it through, or bypass at your own risk with `git commit --no-verify`.\n", source)
+	}
 	return 2
 }
 
 // resolveUnavailablePolicy reads --on-unavailable, else OSSPREY_ON_UNAVAILABLE,
-// else warn, naming where an unreadable value came from.
-func resolveUnavailablePolicy(flag string) (scan.UnavailablePolicy, error) {
+// else warn, and returns where the policy came from (the flag or the
+// variable), which also names an unreadable value. An unset variable reports
+// the variable, since that is the setting a developer would change.
+func resolveUnavailablePolicy(flag string) (scan.UnavailablePolicy, string, error) {
+	const flagName = "--on-unavailable"
 	if flag != "" {
 		p, err := scan.ParseUnavailablePolicy(flag)
 		if err != nil {
-			return "", fmt.Errorf("--on-unavailable: %w", err)
+			return "", flagName, fmt.Errorf("%s: %w", flagName, err)
 		}
-		return p, nil
+		return p, flagName, nil
 	}
 	p, err := scan.ParseUnavailablePolicy(env.OnUnavailable())
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", env.OnUnavailableEnv, err)
+		return "", env.OnUnavailableEnv, fmt.Errorf("%s: %w", env.OnUnavailableEnv, err)
 	}
-	return p, nil
+	return p, env.OnUnavailableEnv, nil
 }
 
 // distinctPurls counts the packages in an unavailable list, one per purl.

@@ -377,8 +377,10 @@ package and a blocked line, not the malware box, and an exit code of `2`; the
 real manager never starts. `allow` treats such a package as unchecked and says
 nothing unless verbose (see
 [too large to verify](cli-reference.md#packages-too-large-to-verify)). When the
-same install also carries malware, the malware report wins under every value:
-the too-large packages are still named, and the exit code is `1`. Any other value refuses a checked install (exit `2`)
+same install also carries malware, the malware report wins under every value
+and the exit code is `1`. The too-large and analysis-failed packages are named
+beside it, except under `allow` with `OSSPREY_VERBOSE` off, where they stay
+unnamed as they would on a clean install. Any other value refuses a checked install (exit `2`)
 before the manager runs, but is never read for a command the forwarder passes
 through untouched, such as `npm run build`. A passive install (watchdog or
 monitor) still blocks nothing and reads no value.
