@@ -363,6 +363,17 @@ func TestCatalogImageLeavesOutLocalPythonLockEntries(t *testing.T) {
 	}
 }
 
+func TestCatalogImageKeepsARegistryReleaseALocalOneShares(t *testing.T) {
+	// A universal uv.lock may take one release from a source tree on one
+	// platform and from a registry on another; only the local one is ours.
+	pkgs, _ := catalogImageWith(t, [][2]string{
+		{"py/uv.lock", "version = 1\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"shared\"\nversion = \"1.0.0\"\nsource = { directory = \"vendor/shared\" }\nresolution-markers = [\"sys_platform == 'win32'\"]\n\n[[package]]\nname = \"shared\"\nversion = \"1.0.0\"\nsource = { registry = \"https://pypi.org/simple\" }\nresolution-markers = [\"sys_platform != 'win32'\"]\n"},
+	})
+	if got := components(pkgs); !slices.Contains(got, "pypi:shared@1.0.0") {
+		t.Errorf("components = %v, want the registry release pypi:shared@1.0.0", got)
+	}
+}
+
 func TestPdmLockLocals(t *testing.T) {
 	lock := "[[package]]\nname = \"App\"\nversion = \"1.0\"\npath = \".\"\neditable = true\n\n" +
 		"[[package]]\nname = \"lib\"\nversion = \"0.1\"\npath = \"../lib\"\n\n" +

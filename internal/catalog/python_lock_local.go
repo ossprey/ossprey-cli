@@ -28,9 +28,13 @@ func newPythonLockLocalsFrom(read fileReader) *pythonLockLocals {
 // isLocal reports whether the lockfile p was read from records it as local code.
 func (c *pythonLockLocals) isLocal(p pkg.Package) bool {
 	var parse func([]byte) []string
-	switch p.Metadata.(type) {
+	key := canonicalPackageName(p.Name) + "@" + p.Version
+	switch m := p.Metadata.(type) {
 	case pkg.PythonUvLockEntry:
+		// A universal uv.lock can hold one release from a source tree on one
+		// platform and from a registry on another, so the source is part of the key.
 		parse = uvLockLocals
+		key += "@" + m.Index
 	case pkg.PythonPoetryLockEntry:
 		parse = poetryLockLocals
 	case pkg.PythonPdmLockEntry:
@@ -38,7 +42,6 @@ func (c *pythonLockLocals) isLocal(p pkg.Package) bool {
 	default:
 		return false
 	}
-	key := canonicalPackageName(p.Name) + "@" + p.Version
 	for _, l := range p.Locations.ToSlice() {
 		if _, ok := c.locals(l.RealPath, parse)[key]; ok {
 			return true
@@ -63,7 +66,8 @@ func (c *pythonLockLocals) locals(lockPath string, parse func([]byte) []string) 
 	return set
 }
 
-// uvLockLocals returns the name@version of every uv.lock package built from a source tree.
+// uvLockLocals returns name@version@source for every uv.lock package built
+// from a source tree, the source being the value syft records as its index.
 func uvLockLocals(data []byte) []string {
 	var lock struct {
 		Package []struct {
@@ -78,8 +82,8 @@ func uvLockLocals(data []byte) []string {
 	var out []string
 	for _, p := range lock.Package {
 		for _, kind := range []string{"editable", "virtual", "directory"} {
-			if _, ok := p.Source[kind]; ok {
-				out = append(out, canonicalPackageName(p.Name)+"@"+p.Version)
+			if v, ok := p.Source[kind]; ok {
+				out = append(out, canonicalPackageName(p.Name)+"@"+p.Version+"@"+v)
 				break
 			}
 		}
