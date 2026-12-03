@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -92,7 +91,11 @@ func (imageNpmLockCataloger) Name() string { return "ossprey-npm-lock-cataloger"
 func (imageNpmLockCataloger) Catalog(ctx context.Context, resolver file.Resolver) ([]pkg.Package, []artifact.Relationship, error) {
 	var out []pkg.Package
 	var errs []error
-	for _, glob := range []string{"**/npm-shrinkwrap.json", "**/package-lock.json"} {
+	for _, name := range []string{"npm-shrinkwrap.json", "package-lock.json"} {
+		// The name the glob matched, not RealPath: the image resolver hands
+		// back a link's target, which can be named anything.
+		shrinkwrap := name == "npm-shrinkwrap.json"
+		glob := "**/" + name
 		locs, err := resolver.FilesByGlob(glob)
 		if err != nil {
 			return out, nil, err
@@ -104,7 +107,7 @@ func (imageNpmLockCataloger) Catalog(ctx context.Context, resolver file.Resolver
 			data, err := readLocation(resolver, loc, maxImageReadBytes)
 			if err == nil {
 				var pkgs []pkg.Package
-				if pkgs, err = parseNpmLockContent(data, path.Base(loc.RealPath) == "npm-shrinkwrap.json", loc); err == nil {
+				if pkgs, err = parseNpmLockContent(data, shrinkwrap, loc); err == nil {
 					out = append(out, pkgs...)
 					continue
 				}

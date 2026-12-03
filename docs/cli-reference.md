@@ -135,7 +135,7 @@ ossprey scan --image <ref> [flags]
 | `--timeout <dur>` | Give up cataloguing after this long and emit whatever resolved (or `OSSPREY_SCAN_TIMEOUT`). Off by default. |
 | `--image <ref>` | Scan a container image instead of a directory: a registry reference, a local image, an archive or an OCI layout. Cannot be combined with `path` or `--depth`. See [below](#scanning-a-container-image). |
 | `--image-source <src>` | Where `--image` is read from: `registry`, `docker`, `podman`, `archive` or `oci-dir`. Detected when omitted. |
-| `--image-platform <os/arch>` | Which image of a multi-arch `--image` to scan, such as `linux/arm64`. Defaults to the host's platform. Only for a registry or daemon image: it is refused for an archive or OCI layout, which hold the image they hold. |
+| `--image-platform <os/arch>` | Which image of a multi-arch `--image` to scan, such as `linux/arm64`. When omitted, a registry image defaults to `linux` on the host's CPU architecture (`linux/amd64` on a Windows or macOS amd64 host, so name `windows/amd64` to scan a Windows image), and a Docker or Podman image to whatever the daemon picks. Only for a registry or daemon image: it is refused for an archive or OCI layout, which hold the image they hold. |
 | `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |

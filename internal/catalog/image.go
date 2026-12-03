@@ -44,7 +44,8 @@ type ImageOptions struct {
 	// looked up in the Docker daemon, then Podman, then pulled from its registry.
 	Source string
 	// Platform selects one image of a multi-arch manifest ("linux/arm64").
-	// Empty is the host's platform.
+	// Empty is linux on the host's architecture for a registry, and the
+	// daemon's own choice for Docker or Podman.
 	Platform string
 	// Trust names the sources whose packages are marked Trusted.
 	Trust trust.Policy
@@ -82,7 +83,7 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 	}
 	defer cleanup()
 
-	squash, err := newImageSquashResolver(img)
+	squash, err := newImageSquashResolver(ctx, img)
 	if err != nil {
 		return nil, info, fmt.Errorf("image resolver: %w", err)
 	}
@@ -107,6 +108,7 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 	read := resolverReader(resolver)
 	locks := newNpmLockClassifierFrom(read)
 	pins := newRequirementPinsFrom(read)
+	pyLocals := newPythonLockLocalsFrom(read)
 	seen := map[string]int{}
 	vetoed := map[int]bool{} // a sighting with no recorded registry: never trusted by registry
 	var out []Package
@@ -121,7 +123,7 @@ func CatalogImage(ctx context.Context, ref string, opts ImageOptions) ([]Package
 				continue
 			}
 			// The root project or a workspace member, read back from its lockfile.
-			if c.declared && isUnpublishedNpmLockEntry(p, locks) {
+			if c.declared && (isUnpublishedNpmLockEntry(p, locks) || pyLocals.isLocal(p)) {
 				continue
 			}
 			// Syft truncates PEP 440 versions it reads out of a requirements file.
@@ -283,43 +285,100 @@ func getImage(ctx context.Context, ref string, opts ImageOptions) (*image.Image,
 		}
 		platform = p
 	}
-	tmp := stfile.NewTempDirGenerator("ossprey-image")
-	providers, err := imageProviders(tmp, ref, opts.Source, platform)
+	providers, err := imageProviders(ref, opts.Source, platform)
 	if err != nil {
 		return nil, ImageInfo{}, nil, err
 	}
+	return firstImage(ctx, ref, providers)
+}
+
+// imageProvider builds a stereoscope provider over the temp-dir generator it is given.
+type imageProvider func(tmp *stfile.TempDirGenerator) image.Provider
+
+// firstImage returns the image of the first provider that supplies one.
+func firstImage(ctx context.Context, ref string, providers []imageProvider) (*image.Image, ImageInfo, func(), error) {
+	tmp := stfile.NewTempDirGenerator("ossprey-image")
 	var errs []error
-	for _, p := range providers {
-		img, err := p.Provide(ctx)
+	for _, mk := range providers {
+		if ctx.Err() != nil {
+			break
+		}
+		// A provider whose image fails to read cleans up the generator it was
+		// given, and a shared generator keeps its deleted root, so the next
+		// provider could create no directory of its own.
+		p := mk(tmp.NewGenerator())
+		img, abandoned, err := provide(ctx, p, tmp)
+		if abandoned {
+			return nil, ImageInfo{}, nil, fmt.Errorf("could not read image %q within the scan deadline: %w", ref, err)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
 			continue
 		}
-		info := ImageInfo{Source: string(p.Name()), ManifestDigest: img.Metadata.ManifestDigest, ID: img.Metadata.ID}
+		info := ImageInfo{Source: p.Name(), ManifestDigest: img.Metadata.ManifestDigest, ID: img.Metadata.ID}
 		return img, info, func() {
 			_ = img.Cleanup()
 			_ = tmp.Cleanup()
 		}, nil
 	}
 	_ = tmp.Cleanup()
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+	}
 	return nil, ImageInfo{}, nil, fmt.Errorf("could not read image %q: %w", ref, errors.Join(errs...))
+}
+
+// provide runs p until it supplies an image or ctx ends. stereoscope reads a
+// local archive or layout without looking at ctx, and its layer reading cannot
+// be interrupted, so on a deadline provide stops waiting and reports abandoned:
+// the load carries on until it finishes (or the process exits), and then its
+// image and every directory under tmp are removed.
+func provide(ctx context.Context, p image.Provider, tmp *stfile.TempDirGenerator) (*image.Image, bool, error) {
+	type result struct {
+		img *image.Image
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		img, err := p.Provide(ctx)
+		done <- result{img, err}
+	}()
+	select {
+	case r := <-done:
+		return r.img, false, r.err
+	case <-ctx.Done():
+		go func() {
+			r := <-done
+			_ = r.img.Cleanup()
+			_ = tmp.Cleanup()
+		}()
+		return nil, true, ctx.Err()
+	}
 }
 
 // imageProviders returns the stereoscope providers to try for source, in
 // order. Built by hand rather than through stereoscope.GetImage, whose
 // provider list also links the containerd client and the Singularity reader
 // into the binary.
-func imageProviders(tmp *stfile.TempDirGenerator, ref, src string, platform *image.Platform) ([]image.Provider, error) {
+func imageProviders(ref, src string, platform *image.Platform) ([]imageProvider, error) {
 	// A zero RegistryOptions authenticates from ~/.docker/config.json and the
 	// credential helpers it names (go-containerregistry's default keychain).
-	registry := func() image.Provider { return oci.NewRegistryProvider(tmp, image.RegistryOptions{}, ref, platform) }
-	archive := func() []image.Provider {
-		return []image.Provider{docker.NewArchiveProvider(tmp, ref), oci.NewArchiveProvider(tmp, ref)}
+	registry := func(tmp *stfile.TempDirGenerator) image.Provider {
+		return oci.NewRegistryProvider(tmp, image.RegistryOptions{}, ref, platform)
+	}
+	dockerDaemon := func(tmp *stfile.TempDirGenerator) image.Provider { return docker.NewDaemonProvider(tmp, ref, platform) }
+	podmanDaemon := func(tmp *stfile.TempDirGenerator) image.Provider { return podman.NewDaemonProvider(tmp, ref, platform) }
+	ociDir := func(tmp *stfile.TempDirGenerator) image.Provider { return oci.NewDirectoryProvider(tmp, ref) }
+	archive := func() []imageProvider {
+		return []imageProvider{
+			func(tmp *stfile.TempDirGenerator) image.Provider { return docker.NewArchiveProvider(tmp, ref) },
+			func(tmp *stfile.TempDirGenerator) image.Provider { return oci.NewArchiveProvider(tmp, ref) },
+		}
 	}
 	// stereoscope's archive and OCI layout readers take no platform: they read
 	// the one image a tarball holds, or fail on a multi-platform layout, so a
 	// requested platform would be silently ignored rather than honoured.
-	local := func(ps []image.Provider) ([]image.Provider, error) {
+	local := func(ps []imageProvider) ([]imageProvider, error) {
 		if platform != nil {
 			return nil, fmt.Errorf("%w: %s is read from disk, which cannot select one", ErrImagePlatform, ref)
 		}
@@ -327,27 +386,23 @@ func imageProviders(tmp *stfile.TempDirGenerator, ref, src string, platform *ima
 	}
 	switch src {
 	case ImageSourceRegistry:
-		return []image.Provider{registry()}, nil
+		return []imageProvider{registry}, nil
 	case ImageSourceDocker:
-		return []image.Provider{docker.NewDaemonProvider(tmp, ref, platform)}, nil
+		return []imageProvider{dockerDaemon}, nil
 	case ImageSourcePodman:
-		return []image.Provider{podman.NewDaemonProvider(tmp, ref, platform)}, nil
+		return []imageProvider{podmanDaemon}, nil
 	case ImageSourceArchive:
 		return local(archive())
 	case ImageSourceOCIDir:
-		return local([]image.Provider{oci.NewDirectoryProvider(tmp, ref)})
+		return local([]imageProvider{ociDir})
 	case "":
 		if fi, err := os.Stat(ref); err == nil {
 			if fi.IsDir() {
-				return local([]image.Provider{oci.NewDirectoryProvider(tmp, ref)})
+				return local([]imageProvider{ociDir})
 			}
 			return local(archive())
 		}
-		return []image.Provider{
-			docker.NewDaemonProvider(tmp, ref, platform),
-			podman.NewDaemonProvider(tmp, ref, platform),
-			registry(),
-		}, nil
+		return []imageProvider{dockerDaemon, podmanDaemon, registry}, nil
 	}
 	return nil, fmt.Errorf("%w %q (want %s)", ErrImageSource, src, strings.Join(ImageSources, ", "))
 }

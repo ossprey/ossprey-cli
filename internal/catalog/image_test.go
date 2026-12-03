@@ -12,7 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	stfile "github.com/anchore/stereoscope/pkg/file"
+	"github.com/anchore/stereoscope/pkg/image"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -70,15 +73,33 @@ var fixtureComponents = []string{
 	"pypi:flask@3.0.0", "pypi:internalpkg@1.0.0", "pypi:prerel@1.0.0-beta.1", "pypi:requests@2.31.0",
 }
 
+// symlinkTo, as a file's body in a fixture layer, writes the file as a
+// symbolic link to target.
+func symlinkTo(target string) string { return symlinkPrefix + target }
+
+const symlinkPrefix = "\x00symlink:"
+
 // buildImage assembles imageLayers into an image with no daemon or registry.
 func buildImage(t *testing.T) v1.Image {
 	t.Helper()
+	return buildImageFrom(t, imageLayers())
+}
+
+// buildImageFrom assembles layers into an image with no daemon or registry.
+func buildImageFrom(t *testing.T, layers [][][2]string) v1.Image {
+	t.Helper()
 	img := empty.Image
-	for _, files := range imageLayers() {
+	for _, files := range layers {
 		var buf bytes.Buffer
 		tw := tar.NewWriter(&buf)
 		for _, f := range files {
 			path, body := f[0], f[1]
+			if target, ok := strings.CutPrefix(body, symlinkPrefix); ok {
+				if err := tw.WriteHeader(&tar.Header{Name: path, Mode: 0o777, Linkname: target, Typeflag: tar.TypeSymlink}); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
 			if err := tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
 				t.Fatal(err)
 			}
@@ -125,12 +146,18 @@ func imageFixtureDir(t *testing.T) string {
 // writeDockerArchive writes the fixture as a `docker save` tarball.
 func writeDockerArchive(t *testing.T) string {
 	t.Helper()
+	return writeDockerArchiveOf(t, imageLayers())
+}
+
+// writeDockerArchiveOf writes layers as a `docker save` tarball.
+func writeDockerArchiveOf(t *testing.T, layers [][][2]string) string {
+	t.Helper()
 	path := filepath.Join(imageFixtureDir(t), "image.tar")
 	tag, err := name.NewTag("ossprey/fixture:test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tarball.WriteToFile(path, tag, buildImage(t)); err != nil {
+	if err := tarball.WriteToFile(path, tag, buildImageFrom(t, layers)); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -258,13 +285,13 @@ func TestImageProvidersDetectByPath(t *testing.T) {
 		{archive, ImageSourceArchive, []string{"docker-archive", "oci-archive"}},
 	}
 	for _, c := range cases {
-		ps, err := imageProviders(nil, c.ref, c.src, nil)
+		ps, err := imageProviders(c.ref, c.src, nil)
 		if err != nil {
 			t.Fatalf("%s %q: %v", c.ref, c.src, err)
 		}
 		var got []string
 		for _, p := range ps {
-			got = append(got, string(p.Name()))
+			got = append(got, p(stfile.NewTempDirGenerator("ossprey-test")).Name())
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("imageProviders(%q, %q) = %v, want %v", c.ref, c.src, got, c.want)
@@ -281,6 +308,146 @@ func TestInPackageSink(t *testing.T) {
 	} {
 		if got := inPackageSink(p); got != want {
 			t.Errorf("inPackageSink(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// catalogImageWith catalogues the fixture image with one more layer on top.
+func catalogImageWith(t *testing.T, extra [][2]string) ([]Package, string) {
+	t.Helper()
+	ctx := warn.NewContext(context.Background(), false)
+	pkgs, _, err := CatalogImage(ctx, writeDockerArchiveOf(t, append(imageLayers(), extra)), ImageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkgs, warn.Drain(ctx)
+}
+
+func TestCatalogImageSkipsALinkCycleWithAWarning(t *testing.T) {
+	// stereoscope fails the whole **/package.json glob on a link that points at
+	// itself, which would hide every installed npm package.
+	pkgs, warnings := catalogImageWith(t, [][2]string{{"decoy/package.json", symlinkTo("package.json")}})
+	if got := components(pkgs); !slices.Equal(got, fixtureComponents) {
+		t.Errorf("components = %v, want %v", got, fixtureComponents)
+	}
+	if !strings.Contains(warnings, "decoy/package.json") {
+		t.Errorf("warnings = %q, want one naming the link that was skipped", warnings)
+	}
+}
+
+func TestCatalogImageReadsASymlinkedShrinkwrap(t *testing.T) {
+	pkgs, _ := catalogImageWith(t, [][2]string{
+		{"linked/production.json", `{"lockfileVersion":3,"packages":{"":{"name":"linked-app","version":"1.0.0"},"node_modules/debug":{"version":"4.3.4","resolved":"https://registry.npmjs.org/debug/-/debug-4.3.4.tgz"}}}`},
+		{"linked/npm-shrinkwrap.json", symlinkTo("production.json")},
+	})
+	if !slices.Contains(components(pkgs), "npm:debug@4.3.4") {
+		t.Errorf("components = %v, want the linked shrinkwrap's npm:debug@4.3.4", components(pkgs))
+	}
+}
+
+func TestCatalogImageLeavesOutLocalPythonLockEntries(t *testing.T) {
+	pkgs, _ := catalogImageWith(t, [][2]string{
+		{"py/uv.lock", "version = 1\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"acme-app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\ndependencies = [{ name = \"six\" }]\n\n[[package]]\nname = \"acme_lib\"\nversion = \"0.2.0\"\nsource = { directory = \"../lib\" }\n\n[[package]]\nname = \"six\"\nversion = \"1.16.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n"},
+		{"poetry/poetry.lock", "[[package]]\nname = \"mylib\"\nversion = \"0.3.0\"\n\n[package.source]\ntype = \"directory\"\nurl = \"../mylib\"\n\n[[package]]\nname = \"attrs\"\nversion = \"23.2.0\"\n"},
+	})
+	got := components(pkgs)
+	for _, want := range []string{"pypi:six@1.16.0", "pypi:attrs@23.2.0"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("components = %v, want the registry dependency %s", got, want)
+		}
+	}
+	for _, local := range []string{"pypi:acme-app@0.1.0", "pypi:acme_lib@0.2.0", "pypi:mylib@0.3.0"} {
+		if slices.Contains(got, local) {
+			t.Errorf("components = %v, want no %s: it is the image's own code", got, local)
+		}
+	}
+}
+
+func TestPdmLockLocals(t *testing.T) {
+	lock := "[[package]]\nname = \"App\"\nversion = \"1.0\"\npath = \".\"\neditable = true\n\n" +
+		"[[package]]\nname = \"lib\"\nversion = \"0.1\"\npath = \"../lib\"\n\n" +
+		"[[package]]\nname = \"wheel\"\nversion = \"2.0\"\npath = \"./dist/wheel-2.0-py3-none-any.whl\"\n\n" +
+		"[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n"
+	got := pdmLockLocals([]byte(lock))
+	slices.Sort(got)
+	if want := []string{"app@1.0", "lib@0.1"}; !slices.Equal(got, want) {
+		t.Errorf("pdmLockLocals = %v, want %v (a built archive may be someone else's package)", got, want)
+	}
+}
+
+// fakeProvider is a stereoscope provider whose Provide runs fn.
+type fakeProvider struct {
+	tmp *stfile.TempDirGenerator
+	fn  func(tmp *stfile.TempDirGenerator) (*image.Image, error)
+}
+
+func (f fakeProvider) Name() string                                  { return "fake" }
+func (f fakeProvider) Provide(context.Context) (*image.Image, error) { return f.fn(f.tmp) }
+
+func fake(fn func(tmp *stfile.TempDirGenerator) (*image.Image, error)) imageProvider {
+	return func(tmp *stfile.TempDirGenerator) image.Provider { return fakeProvider{tmp, fn} }
+}
+
+func TestFirstImageGivesEachProviderItsOwnTempDirs(t *testing.T) {
+	// stereoscope's archive provider cleans up its generator when an image
+	// fails to read, as a daemon provider's does through it.
+	failing := fake(func(tmp *stfile.TempDirGenerator) (*image.Image, error) {
+		if _, err := tmp.NewDirectory("first"); err != nil {
+			return nil, err
+		}
+		_ = tmp.Cleanup()
+		return nil, errors.New("unreadable")
+	})
+	reading := fake(func(tmp *stfile.TempDirGenerator) (*image.Image, error) {
+		if _, err := tmp.NewDirectory("second"); err != nil {
+			return nil, err
+		}
+		return &image.Image{}, nil
+	})
+	_, _, cleanup, err := firstImage(context.Background(), "app:1", []imageProvider{failing, reading})
+	if err != nil {
+		t.Fatalf("err = %v, want the second provider's image", err)
+	}
+	cleanup()
+}
+
+func TestFirstImageStopsWaitingAtTheDeadline(t *testing.T) {
+	started, release := make(chan string), make(chan struct{})
+	slow := fake(func(tmp *stfile.TempDirGenerator) (*image.Image, error) {
+		dir, err := tmp.NewDirectory("slow")
+		if err != nil {
+			return nil, err
+		}
+		started <- dir
+		<-release // an archive read that ignores its context
+		return &image.Image{}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct{ err error }
+	done := make(chan result, 1)
+	go func() {
+		_, _, _, err := firstImage(ctx, "app.tar", []imageProvider{slow})
+		done <- result{err}
+	}()
+	dir := <-started
+	cancel()
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, context.Canceled) {
+			t.Fatalf("err = %v, want the context's error", r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("firstImage kept waiting on a load past the deadline")
+	}
+	// The abandoned load is cleaned up once it finishes.
+	close(release)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still exists after the abandoned load finished", dir)
 		}
 	}
 }

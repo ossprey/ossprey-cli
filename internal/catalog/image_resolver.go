@@ -10,11 +10,17 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
+
+	"github.com/bmatcuk/doublestar/v4"
 
 	stereoscopeFile "github.com/anchore/stereoscope/pkg/file"
 	"github.com/anchore/stereoscope/pkg/filetree"
 	"github.com/anchore/stereoscope/pkg/image"
 	"github.com/anchore/syft/syft/file"
+
+	"github.com/ossprey/ossprey-cli/internal/warn"
 )
 
 var _ file.Resolver = (*imageSquashResolver)(nil)
@@ -22,16 +28,22 @@ var _ file.Resolver = (*imageSquashResolver)(nil)
 // imageSquashResolver implements path and content access for the Squashed source option for container image data sources.
 type imageSquashResolver struct {
 	img *image.Image
+	// ctx carries the warning collector a link the resolver skips is reported to.
+	ctx    context.Context
+	mu     sync.Mutex
+	warned map[string]bool
 }
 
 // newImageSquashResolver returns a new resolver from the perspective of the squashed representation for the given image.
-func newImageSquashResolver(img *image.Image) (*imageSquashResolver, error) {
+func newImageSquashResolver(ctx context.Context, img *image.Image) (*imageSquashResolver, error) {
 	if img.SquashedTree() == nil {
 		return nil, fmt.Errorf("the image does not have have a squashed tree")
 	}
 
 	return &imageSquashResolver{
-		img: img,
+		img:    img,
+		ctx:    ctx,
+		warned: map[string]bool{},
 	}, nil
 }
 
@@ -94,7 +106,12 @@ func (r *imageSquashResolver) FilesByGlob(patterns ...string) ([]file.Location, 
 	for _, pattern := range patterns {
 		results, err := r.img.SquashedSearchContext.SearchByGlob(pattern, filetree.FollowBasenameLinks)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve files by glob (%s): %w", pattern, err)
+			// stereoscope fails a whole glob on one match it cannot resolve
+			// (a link cycle), and syft's catalogers skip a glob that errors,
+			// so one crafted link would hide every package.json in the image.
+			if results, err = r.searchEach(pattern); err != nil {
+				return nil, fmt.Errorf("failed to resolve files by glob (%s): %w", pattern, err)
+			}
 		}
 
 		for _, result := range results {
@@ -119,7 +136,8 @@ func (r *imageSquashResolver) FilesByGlob(patterns ...string) ([]file.Location, 
 			// TODO: alex: can't we just use the result.Reference here instead?
 			resolvedLocations, err := r.FilesByPath(string(result.RequestPath))
 			if err != nil {
-				return nil, fmt.Errorf("failed to find files by path (result=%+v): %w", result, err)
+				r.skipLink(string(result.RequestPath), err)
+				continue
 			}
 			for _, resolvedLocation := range resolvedLocations {
 				if uniqueFileIDs.Contains(resolvedLocation.Reference()) {
@@ -132,6 +150,57 @@ func (r *imageSquashResolver) FilesByGlob(patterns ...string) ([]file.Location, 
 	}
 
 	return uniqueLocations, nil
+}
+
+// searchEach matches pattern against every file in the squashed tree and
+// resolves each match on its own, so a match that cannot be resolved is
+// skipped with a warning instead of failing the rest. Only the slow path: it
+// walks the whole tree.
+func (r *imageSquashResolver) searchEach(pattern string) ([]stereoscopeFile.Resolution, error) {
+	glob := pattern
+	if !strings.HasPrefix(glob, "/") {
+		glob = "/" + glob
+	}
+	var out []stereoscopeFile.Resolution
+	for _, ref := range r.img.SquashedTree().AllFiles(stereoscopeFile.AllTypes()...) {
+		p := string(ref.RealPath)
+		ok, err := doublestar.Match(glob, p)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		res, err := r.img.SquashedSearchContext.SearchByPath(p, filetree.FollowBasenameLinks)
+		if err != nil {
+			r.skipLink(p, err)
+			continue
+		}
+		if res != nil {
+			out = append(out, *res)
+		}
+	}
+	return out, nil
+}
+
+// skipLink warns, once per path, that a file the image holds could not be resolved.
+func (r *imageSquashResolver) skipLink(p string, err error) {
+	r.mu.Lock()
+	seen := r.warned[p]
+	r.warned[p] = true
+	r.mu.Unlock()
+	if !seen {
+		warn.Add(r.ctx, imageLinkEntry(p, err))
+	}
+}
+
+func imageLinkEntry(p string, err error) warn.Entry {
+	return warn.Entry{
+		Class: "image:unresolvable-link",
+		One:   fmt.Sprintf("image: skipped %q, a link that cannot be resolved (%v); packages it names are not checked", p, err),
+		Many:  "image: skipped %d links that cannot be resolved; packages they name are not checked",
+		Item:  fmt.Sprintf("%q: %v", p, err),
+	}
 }
 
 // RelativeFileByPath fetches a single file at the given path relative to the layer squash of the given reference.

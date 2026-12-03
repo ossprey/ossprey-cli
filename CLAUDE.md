@@ -573,7 +573,18 @@ stricter than on disk: any sighting without a recorded registry (every
 installed copy) vetoes it for that component, and crates get none, since the
 image's cargo configs are not read for source replacement. `--image-platform`
 is refused for an archive or OCI layout, whose stereoscope readers take no
-platform and would silently ignore it. OS packages
+platform and would silently ignore it. Three stereoscope v0.1.23 behaviours
+are worked around rather than trusted. A link it cannot resolve (a cycle) fails
+the whole glob, and syft's catalogers skip a glob that errors, so one crafted
+`package.json` link hid every npm package: the resolver then matches files one
+by one (`searchEach`) and warns about the link. Its archive and layout readers
+ignore ctx, so `provide` stops waiting at the `--timeout` deadline and fails the
+scan rather than emit nothing as clean, cleaning up once the abandoned load ends.
+And a provider whose image fails to read cleans up the generator it was given,
+so each provider gets its own child (`firstImage`). A Python lockfile entry for
+the image's own code (uv editable, virtual or directory, a poetry or pdm
+directory) is dropped (`pythonLockLocals`), since syft keeps only the source's
+value; a local archive is kept and checked. OS packages
 (apk/dpkg/rpm) are not catalogued: `ossbomType` has no type for them, and
 the API contract would need one first.
 
