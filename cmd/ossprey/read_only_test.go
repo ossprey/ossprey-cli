@@ -123,11 +123,11 @@ func TestReadOnlyExitCodes(t *testing.T) {
 		want      int
 		installed bool
 	}{
-		{"scan, default", nil, []string{"scan", ".", "--url", url, "--api-key", "k"}, 0, false},
-		{"scan, block", []string{"OSSPREY_ON_TOO_LARGE=block"}, []string{"scan", ".", "--url", url, "--api-key", "k"}, 2, false},
-		{"check, default", nil, []string{"check", "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k"}, 0, false},
-		{"npm install, default", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k"}, []string{"npm", "install", "left-pad@1.3.0"}, 0, true},
-		{"npm install, block", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k", "OSSPREY_ON_TOO_LARGE=block"}, []string{"npm", "install", "left-pad@1.3.0"}, 2, false},
+		{"scan default", nil, []string{"scan", ".", "--url", url, "--api-key", "k"}, 0, false},
+		{"scan block", []string{"OSSPREY_ON_TOO_LARGE=block"}, []string{"scan", ".", "--url", url, "--api-key", "k"}, 2, false},
+		{"check default", nil, []string{"check", "-e", "npm", "left-pad@1.3.0", "--url", url, "--api-key", "k"}, 0, false},
+		{"npm install default", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k"}, []string{"npm", "install", "left-pad@1.3.0"}, 0, true},
+		{"npm install block", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k", "OSSPREY_ON_TOO_LARGE=block"}, []string{"npm", "install", "left-pad@1.3.0"}, 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := tc.env
