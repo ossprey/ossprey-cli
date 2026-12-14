@@ -192,6 +192,34 @@ const FindingTooLarge = "TOO_LARGE"
 // attacker may be able to provoke the failure.
 const FindingAnalysisFailed = "ANALYSIS_FAILED"
 
+// ReasonReadOnly is the Reason on an ANALYSIS_FAILED finding for a package a
+// read-only member asked about that Ossprey holds no result for: the service
+// refused to start a scan (403 `read_only`), so the package has no verdict.
+// It rides the ANALYSIS_FAILED policy rather than one of its own because that
+// is what the CLI already does with a package nobody checked.
+const ReasonReadOnly = "read_only"
+
+// ReadOnlyMessage is what a read-only refusal says when the service sent no
+// message of its own. Worded as the service words it.
+const ReadOnlyMessage = "Ossprey has no result for this package yet, and a read-only member can't start a scan. Ask a member or admin of your team to scan it."
+
+// MarkReadOnly records every component as not scanned because the service
+// refused a read-only member's request outright: one ANALYSIS_FAILED finding
+// per component, with ReasonReadOnly and the service's message.
+func (s *SBOM) MarkReadOnly(message string) {
+	if message == "" {
+		message = ReadOnlyMessage
+	}
+	for _, c := range s.Components {
+		s.Findings = append(s.Findings, Finding{
+			Purl:        c.Purl(),
+			Type:        FindingAnalysisFailed,
+			Description: message,
+			Reason:      ReasonReadOnly,
+		})
+	}
+}
+
 // Unverified counts the components no verdict covers: the unscanned ones plus
 // those too large to verify or whose analysis failed. A clean line counts only
 // what is left, so a package let through by the user's policy is never claimed

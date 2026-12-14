@@ -69,6 +69,11 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 
+	if resp.StatusCode == http.StatusForbidden {
+		if code, msg := apiErrorCode(respBody); code == codeForbidden {
+			return nil, &ErrForbidden{Message: msg}
+		}
+	}
 	if resp.StatusCode != http.StatusCreated {
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: apiErrorMessage(respBody)}
 	}
@@ -81,6 +86,24 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 		return nil, errors.New("api key response missing key")
 	}
 	return &key, nil
+}
+
+// apiErrorCode reads the org error code and message from an API error
+// envelope ({"code": ..., "message": ..., "error": ...}). Both are empty when
+// the body is not that envelope; the message falls back to "error".
+func apiErrorCode(body []byte) (code, message string) {
+	var envelope struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return "", ""
+	}
+	if envelope.Message == "" {
+		envelope.Message = envelope.Error
+	}
+	return envelope.Code, envelope.Message
 }
 
 // apiErrorMessage extracts the "message" field from an API error envelope

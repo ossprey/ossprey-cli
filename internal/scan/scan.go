@@ -260,6 +260,12 @@ func UnverifiedReports(sbom *ossbom.SBOM) []string {
 		lines = append(lines, fmt.Sprintf("%s is too large for Ossprey to verify and was not checked for malware", packageID(f.Purl)))
 	}
 	for _, f := range sbom.AnalysisFailed() {
+		if f.Reason == ossbom.ReasonReadOnly {
+			// The service's explanation is printed once by ReadOnlyNotice,
+			// not repeated on every package's line.
+			lines = append(lines, packageID(f.Purl)+" was not scanned: Ossprey has no result for it yet")
+			continue
+		}
 		why := f.Description
 		if strings.TrimSpace(why) == "" {
 			why = f.Reason
@@ -271,6 +277,28 @@ func UnverifiedReports(sbom *ossbom.SBOM) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// ReadOnlyNotice is the service's explanation for the packages a read-only
+// member's request left unscanned, for printing once ahead of their lines; ""
+// when there are none. Printed under every policy, allow included: it is the
+// platform saying why nothing was checked, which the user cannot otherwise
+// tell from a scan that found nothing.
+func ReadOnlyNotice(sbom *ossbom.SBOM) string {
+	found := false
+	for _, f := range sbom.AnalysisFailed() {
+		if f.Reason != ossbom.ReasonReadOnly {
+			continue
+		}
+		found = true
+		if msg := apitext.OneLine(f.Description); msg != "" {
+			return msg
+		}
+	}
+	if found {
+		return ossbom.ReadOnlyMessage
+	}
+	return ""
 }
 
 // packageID renders a purl as "name:version (ecosystem)" for a terminal line.

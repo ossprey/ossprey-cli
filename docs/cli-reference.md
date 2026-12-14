@@ -29,9 +29,10 @@ To have the forwarders run without typing `ossprey` every time, see
   scan skipped by the API (e.g. quota exhausted)
 - `1` — malware found, and nothing else
 - `2` — the scan itself failed (bad path, catalog error, API/network error,
-  missing key, bad flag), a package was too large for the platform to verify
-  or its analysis failed (only under the opt-in `block` policy, below), or
-  ossprey crashed
+  missing key, bad flag), a package was too large for the platform to verify,
+  its analysis failed, or it was not scanned for a
+  [read-only member](#read-only-members) (only under the opt-in `block`
+  policy, below), an action your role doesn't allow, or ossprey crashed
 
 Only malware fails a run by default. A package that could not be checked
 (too large to verify or not analysed here, or unavailable to the
@@ -75,6 +76,36 @@ happens to it, with the platform's reason on its line: `<pkg>:<ver>
 <reason>`. Under `warn`, the default, that is a warning, under `block` the run fails with
 exit `2` or the install is refused, and under `allow` it is treated as
 unchecked. Malware in the same run still exits `1`.
+
+#### Read-only members
+
+A team member whose role is **Read only** can look up any result Ossprey
+already holds, and it prints exactly as it does for anyone else. They cannot
+start a scan, so when Ossprey has no result for a package yet the service
+refuses the request and scans nothing. The CLI prints the service's reason
+once, names each package, and treats it as a package with no verdict, under
+the same policy as above:
+
+```console
+$ ossprey check -e npm left-pad@1.3.0
+Ossprey has no result for this package yet, and a read-only member can't start a scan. Ask a member or admin of your team to scan it.
+Warning: left-pad:1.3.0 (npm) was not scanned: Ossprey has no result for it yet
+No malware found in 0 of 1 packages
+```
+
+So under `warn`, the default, `scan`, `check` and `init` exit `0` and the
+forwarders, shims and git and brew wrappers run the command; under `block`
+the run fails with exit `2` or the command is refused. The reason is printed
+under every value, `allow` included, since it is the only sign that nothing
+was checked. The [pre-commit hook](precommit.md) applies its own
+`--on-unavailable` policy to such a package instead, and in a `--report` the
+package is listed under `analysis_failed` with reason `read_only`. Ask a
+member or admin of your team to scan the package, or for a role that can.
+
+Anything else your role doesn't allow (creating an API key in `init`, for
+example) is an error that says so: `your role in your Ossprey organisation
+doesn't allow this action`. It is not a credentials problem, so signing in
+again does not help.
 
 A finding below the failing floor is reported as a `Note:` line and does not
 fail the scan. The default floor is `Info`, the bottom of the scale, so nothing

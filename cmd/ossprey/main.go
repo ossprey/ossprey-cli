@@ -743,6 +743,9 @@ func reportUnverified(sbom *ossbom.SBOM, policy scan.TooLargePolicy, verbose boo
 		return nil
 	}
 	profile := ansi.Detect(verdictOut)
+	if notice := scan.ReadOnlyNotice(sbom); notice != "" {
+		fmt.Fprintln(verdictOut, notice)
+	}
 	for _, msg := range lines {
 		switch policy {
 		case scan.TooLargeWarn:

@@ -353,7 +353,12 @@ func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Du
 			continue // name collision: try a fresh random name
 		}
 		fmt.Fprintf(os.Stderr, "warning: could not create an API key: %v\n", err)
-		fmt.Fprintln(os.Stderr, "You can create one at https://dashboard.ossprey.com.")
+		// A role that may not create keys may not create one in the
+		// dashboard either, so the pointer there would only send them round.
+		var forbidden *client.ErrForbidden
+		if !errors.As(err, &forbidden) {
+			fmt.Fprintln(os.Stderr, "You can create one at https://dashboard.ossprey.com.")
+		}
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "warning: could not create an API key: %d generated names collided\n", keyNameAttempts)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ossprey/ossprey-cli/internal/apitext"
 	"github.com/ossprey/ossprey-cli/internal/monitor"
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
 )
@@ -241,6 +242,58 @@ func (c *Client) authError(status int) error {
 	}
 }
 
+// The org error codes a 403 can carry that the CLI words differently from a
+// rejected credential (service `orgs/errors.py`, a published contract).
+const (
+	codeReadOnly  = "read_only"
+	codeForbidden = "forbidden"
+)
+
+// ErrReadOnly is a read-only member asking for a package Ossprey holds no
+// result for: the service refused to start a scan and started nothing. Not a
+// credential problem, and not a failed scan: the packages simply have no
+// verdict, so callers treat them as they treat any package nobody checked.
+type ErrReadOnly struct {
+	// Message is the service's own explanation, or ossbom.ReadOnlyMessage
+	// when it sent none. Untrusted for display; run it through apitext.
+	Message string
+}
+
+func (e *ErrReadOnly) Error() string { return apitext.OneLine(e.Message) }
+
+// ErrForbidden is the caller's role in their organisation not allowing the
+// request (403 `forbidden`). The credential is fine, so the authError advice
+// to sign in again would send the user round in a circle.
+type ErrForbidden struct {
+	Message string
+}
+
+func (e *ErrForbidden) Error() string {
+	const s = "your role in your Ossprey organisation doesn't allow this action"
+	if msg := apitext.OneLine(e.Message); msg != "" {
+		return s + ": " + truncate(msg, 300)
+	}
+	return s + "; ask an admin of your team"
+}
+
+// refusal turns a 401/403 into an error. A 403 whose body names the
+// `read_only` or `forbidden` org code is about the caller's role, not their
+// credential, so it gets its own error; everything else stays an authError.
+func (c *Client) refusal(status int, body []byte) error {
+	if status == http.StatusForbidden {
+		switch code, msg := apiErrorCode(body); code {
+		case codeReadOnly:
+			if strings.TrimSpace(msg) == "" {
+				msg = ossbom.ReadOnlyMessage
+			}
+			return &ErrReadOnly{Message: msg}
+		case codeForbidden:
+			return &ErrForbidden{Message: msg}
+		}
+	}
+	return c.authError(status)
+}
+
 type submitResponse struct {
 	SBOMID string `json:"sbom_id"`
 	ScanID string `json:"scan_id"`
@@ -409,7 +462,7 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		// Graded before err, so a rejected credential is named even when its
 		// response body never finished arriving.
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return 0, nil, c.authError(status)
+			return 0, nil, c.refusal(status, respBody)
 		}
 		if err != nil {
 			// A cancelled or expired context is not transient: retrying would
@@ -534,7 +587,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		// either way, so a blip here should cost a poll, not the verdict.
 		status, body, err := c.doPoll(req)
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return nil, "", c.authError(status)
+			return nil, "", c.refusal(status, body)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

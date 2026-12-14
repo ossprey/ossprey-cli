@@ -63,6 +63,8 @@ framework manage both.
 - **A package the lookup could not check is not clean.** When Ossprey's
   known-malware data cannot be read for some packages while the rest of the
   request is answered, those packages come back as not checked, each with the
+  reason. The same applies should the lookup refuse a
+  [read-only member](cli-reference.md#read-only-members), with the service's
   reason. What happens next is set with `--on-unavailable` on
   `ossprey precommit`, or `OSSPREY_ON_UNAVAILABLE` (the flag wins):
 

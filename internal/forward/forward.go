@@ -74,6 +74,12 @@ var ErrUnverified = errors.New("blocked: package could not be verified")
 func UnverifiedLines(w io.Writer, sbom *ossbom.SBOM, policy scan.TooLargePolicy) int {
 	lines := scan.UnverifiedReports(sbom)
 	profile := ansi.Detect(w)
+	// Printed even when quiet and under allow: it is the platform's reason
+	// nothing was checked, and without it a reader's install would pass with
+	// no word of why.
+	if notice := scan.ReadOnlyNotice(sbom); notice != "" {
+		fmt.Fprintln(w, "ossprey: "+notice)
+	}
 	for _, msg := range lines {
 		switch policy {
 		case scan.TooLargeWarn:

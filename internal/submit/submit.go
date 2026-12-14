@@ -27,6 +27,16 @@ func Validate(ctx context.Context, sbom *ossbom.SBOM, apiURL, apiKey string) err
 		return err
 	}
 	raw, floor, err := c.Validate(ctx, sbom.ToMiniBOM())
+	// A read-only member's request for packages Ossprey holds no result for
+	// is refused whole and nothing is scanned. That is not a failed scan: it
+	// is every package without a verdict, so it is recorded as one, and each
+	// caller's existing policy for a package nobody checked decides what
+	// happens (OSSPREY_ON_TOO_LARGE: warn by default, block opt-in).
+	var readOnly *client.ErrReadOnly
+	if errors.As(err, &readOnly) {
+		sbom.MarkReadOnly(readOnly.Message)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

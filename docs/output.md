@@ -181,7 +181,9 @@ platform does not cover, while a too-large one is a failure to verify.
 while the rest of the scan completed, with the same keys plus `description`
 (the reason, worded for a person) and `reason` (a code such as `timed_out`,
 `worker_failed`, `registry_unavailable`, `dead_lettered`,
-`integrity_check_failed` or `result_not_recorded`; new codes may appear). It is
+`integrity_check_failed`, `result_not_recorded`, or `read_only` for a package
+a [read-only member](cli-reference.md#read-only-members) asked about that
+Ossprey has no result for; new codes may appear). It is
 filled under every policy, omitted when empty, and never repeats a package
 already in `too_large`. Under `block` the verdict is `too_large` when both
 arrays are filled, so read both.
