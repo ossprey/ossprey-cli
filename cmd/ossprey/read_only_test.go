@@ -130,7 +130,9 @@ func TestReadOnlyExitCodes(t *testing.T) {
 		{"npm install block", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k", "OSSPREY_ON_TOO_LARGE=block"}, []string{"npm", "install", "left-pad@1.3.0"}, 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := tc.env
+			// Cleared first so a policy in the developer's own shell cannot
+			// turn a default case into a block; a case's own value wins.
+			env := append([]string{"OSSPREY_ON_TOO_LARGE="}, tc.env...)
 			if tc.args[0] == "npm" {
 				env = append(env, "PATH="+fakeManagerDir(t, "npm", 0))
 			}
@@ -168,7 +170,9 @@ func TestForbiddenNamesTheRole(t *testing.T) {
 		{"npm install", []string{"OSSPREY_API_URL=" + url, "OSSPREY_API_KEY=k"}, []string{"npm", "install", "left-pad@1.3.0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := tc.env
+			// Cleared first so a policy in the developer's own shell cannot
+			// turn a default case into a block; a case's own value wins.
+			env := append([]string{"OSSPREY_ON_TOO_LARGE="}, tc.env...)
 			if tc.args[0] == "npm" {
 				env = append(env, "PATH="+fakeManagerDir(t, "npm", 0))
 			}

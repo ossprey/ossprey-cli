@@ -102,10 +102,13 @@ was checked. The [pre-commit hook](precommit.md) applies its own
 package is listed under `analysis_failed` with reason `read_only`. Ask a
 member or admin of your team to scan the package, or for a role that can.
 
-Anything else your role doesn't allow (creating an API key in `init`, for
-example) is an error that says so: `your role in your Ossprey organisation
-doesn't allow this action`. It is not a credentials problem, so signing in
-again does not help.
+Anything else your role doesn't allow is reported as such: `your role in your
+Ossprey organisation doesn't allow this action`. It is not a credentials
+problem, so signing in again does not help. Where it lands is unchanged from
+any other refusal by the service: `scan`, `check` and the forwarders fail with
+exit `2`, the git and brew wrappers and the pre-commit hook warn and carry on,
+and `init` warns that it could not create an API key, carries on without one,
+and takes its exit code from the scan.
 
 A finding below the failing floor is reported as a `Note:` line and does not
 fail the scan. The default floor is `Info`, the bottom of the scale, so nothing
