@@ -1,0 +1,210 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ossprey/ossprey-cli/internal/ossbom"
+)
+
+// Bodies the service sends for each refusal, shaped as utils/error.py's
+// error(): {"status","error","message", "code"}.
+const (
+	bodyForbidden       = `{"status":"FAILED","error":"You do not have permission to do that.","message":"You do not have permission to do that.","code":"forbidden"}`
+	bodyDashboardDenied = `{"status":"FAILED","error":"x","message":"Your role in Acme is Scan only, which doesn't include the Ossprey dashboard. Use the Ossprey CLI, or ask an admin of your team for access.","code":"dashboard_access_denied"}`
+	bodyAccountRemoved  = `{"status":"FAILED","error":"x","message":"Your organisation has removed your access to Ossprey.","code":"account_removed"}`
+	bodyKeyLimit        = `{"status":"FAILED","error":"x","message":"This organisation has reached its API key limit.","code":"key_limit"}`
+	bodyGatewayDenied   = `{"message":"Forbidden"}`
+	bodyGatewayExpired  = `{"message":"Unauthorized"}`
+	bodySSORefused      = `{"status":"FAILED","error":"x","message":"Your email address is not on a domain your organisation signs in with.","code":"sso_domain_mismatch"}`
+)
+
+// call is one client method that can meet a refusal; every path that talks to
+// the service must keep the service's code and message.
+type call struct {
+	name   string
+	bearer bool // the key endpoints exist only for a login
+	run    func(c *Client) error
+}
+
+var refusalCalls = []call{
+	{"submit", false, func(c *Client) error { return c.Submit(context.Background(), ossbom.MiniBOM{}) }},
+	{"malware check", false, func(c *Client) error {
+		_, err := c.CheckMalware(context.Background(), []string{"pkg:npm/a@1.0.0"})
+		return err
+	}},
+	{"repo sbom", false, func(c *Client) error {
+		_, err := c.RepoSBOM(context.Background(), "pkg:github/o/r@v1")
+		return err
+	}},
+	{"create key", true, func(c *Client) error {
+		_, err := c.CreateAPIKey(context.Background(), "ci-1", time.Now().Add(time.Hour))
+		return err
+	}},
+	{"list keys", true, func(c *Client) error { _, err := c.ListAPIKeys(context.Background()); return err }},
+	{"revoke key", true, func(c *Client) error { return c.DeleteAPIKey(context.Background(), "key-1") }},
+}
+
+func TestRefusalsKeepTheServiceReason(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		kind    Refusal
+		code    string
+		want    []string // substrings of the message
+		wantNot []string // a refusal must not send the user the wrong way
+	}{
+		{
+			name: "role refused", status: 403, body: bodyForbidden, kind: RefusalRole, code: "forbidden",
+			want:    []string{"forbidden", "You do not have permission to do that.", "still valid", "ask an admin of your team"},
+			wantNot: []string{"ossprey login", "dashboard.ossprey.com", "OSSPREY_API_KEY"},
+		},
+		{
+			name: "dashboard access denied", status: 403, body: bodyDashboardDenied, kind: RefusalRole, code: "dashboard_access_denied",
+			want:    []string{"dashboard_access_denied", "Scan only", "still valid"},
+			wantNot: []string{"ossprey login", "dashboard.ossprey.com"},
+		},
+		{
+			name: "account removed", status: 403, body: bodyAccountRemoved, kind: RefusalAccountRemoved, code: "account_removed",
+			want:    []string{"account_removed", "removed your access", "won't help"},
+			wantNot: []string{"run `ossprey login`", "dashboard.ossprey.com"},
+		},
+		{
+			name: "key limit", status: 403, body: bodyKeyLimit, kind: RefusalKeyLimit, code: "key_limit",
+			want:    []string{"key_limit", "API key limit", "admin of your team", "free a key or raise the team's key limit", "ossprey keys list", "ossprey keys revoke"},
+			wantNot: []string{"ossprey login", "dashboard.ossprey.com"},
+		},
+		{
+			// API Gateway's own refusal of a bad key carries no code: still a
+			// credential problem, as it is against today's service.
+			name: "403 without a code", status: 403, body: bodyGatewayDenied, kind: RefusalCredential,
+			want: []string{"rejected (status 403)"},
+		},
+		{
+			name: "expired 401", status: 401, body: bodyGatewayExpired, kind: RefusalCredential,
+			want: []string{"rejected (status 401)"},
+		},
+		{
+			name: "coded 401 keeps the service message", status: 401, body: bodySSORefused, kind: RefusalCredential, code: "sso_domain_mismatch",
+			want: []string{"status 401", "sso_domain_mismatch", "not on a domain your organisation signs in with"},
+		},
+	}
+	for _, cl := range refusalCalls {
+		for _, tt := range tests {
+			t.Run(cl.name+"/"+tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					io.WriteString(w, tt.body)
+				}))
+				defer srv.Close()
+
+				c := mustNewBearer(t, srv.URL, "jwt")
+				if !cl.bearer {
+					c = mustNew(t, srv.URL, "key")
+				}
+				err := cl.run(c)
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("err %v (%T) is not an *APIError", err, err)
+				}
+				if got := apiErr.Refusal(); got != tt.kind {
+					t.Errorf("Refusal() = %v, want %v", got, tt.kind)
+				}
+				if apiErr.Code != tt.code {
+					t.Errorf("Code = %q, want %q", apiErr.Code, tt.code)
+				}
+				if apiErr.StatusCode != tt.status {
+					t.Errorf("StatusCode = %d, want %d", apiErr.StatusCode, tt.status)
+				}
+				msg := err.Error()
+				for _, s := range tt.want {
+					if !strings.Contains(msg, s) {
+						t.Errorf("message %q lacks %q", msg, s)
+					}
+				}
+				for _, s := range tt.wantNot {
+					if strings.Contains(msg, s) {
+						t.Errorf("message %q should not contain %q", msg, s)
+					}
+				}
+				if strings.Contains(msg, `"status"`) || strings.Contains(msg, "\n") {
+					t.Errorf("raw body or a newline reached the message: %q", msg)
+				}
+			})
+		}
+	}
+}
+
+// The status poll meets the same refusals as the submit: a demotion between
+// the two must surface the role refusal, not a credential complaint.
+func TestPollRefusalKeepsTheServiceReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/scans") {
+			w.WriteHeader(http.StatusAccepted)
+			io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, bodyForbidden)
+	}))
+	defer srv.Close()
+	c := mustNewBearer(t, srv.URL, "jwt")
+	c.PollBackoff = func(int) time.Duration { return time.Millisecond }
+
+	_, _, err := c.Validate(context.Background(), ossbom.MiniBOM{})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Refusal() != RefusalRole {
+		t.Fatalf("err = %v, want a role refusal", err)
+	}
+	if strings.Contains(err.Error(), "ossprey login") {
+		t.Errorf("a role refusal told the user to log in again: %v", err)
+	}
+}
+
+// A hostile message must not forge terminal output.
+func TestRefusalMessageIsOneLine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"no\nossprey: no malware found\u001b[2J","code":"forbid\nden"}`)
+	}))
+	defer srv.Close()
+	err := mustNew(t, srv.URL, "key").Submit(context.Background(), ossbom.MiniBOM{})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if msg := err.Error(); strings.ContainsAny(msg, "\n\x1b") {
+		t.Errorf("control characters reached the message: %q", msg)
+	}
+}
+
+func TestIsRefusal(t *testing.T) {
+	role := &APIError{StatusCode: 403, Code: "forbidden"}
+	tests := []struct {
+		name string
+		err  error
+		want Refusal
+	}{
+		{"nil", nil, RefusalNone},
+		{"plain error", errors.New("boom"), RefusalNone},
+		{"server error", &APIError{StatusCode: 500}, RefusalNone},
+		{"conflict", &APIError{StatusCode: 409, Code: "retry"}, RefusalNone},
+		{"wrapped role refusal", errors.Join(errors.New("context"), role), RefusalRole},
+		{"redacted role refusal", &redactedError{err: role, msg: "x"}, RefusalRole},
+		{"other coded 403", &APIError{StatusCode: 403, Code: "membership_disabled"}, RefusalRole},
+		{"account removed as 401", &APIError{StatusCode: 401, Code: "account_removed"}, RefusalAccountRemoved},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RefusalOf(tt.err); got != tt.want {
+				t.Errorf("RefusalOf = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

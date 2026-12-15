@@ -13,6 +13,7 @@ Every command, flag and credential the CLI understands.
 | [`ossprey shim install`](shims.md) | Put shims on `PATH` so installs are checked without the `ossprey` prefix. |
 | [`ossprey precommit`](precommit.md) | Git pre-commit hook: block commits that stage known-malicious packages. |
 | [`ossprey trust list\|add\|remove`](trust.md) | Manage trusted registries and npm scopes, whose packages are neither checked nor sent. |
+| [`ossprey keys list\|revoke <id>`](#api-keys) | List your API keys, or revoke one by id. Uses your login. |
 | [`ossprey login`](#authentication) | Browser login via Auth0. Stores tokens locally. |
 | [`ossprey whoami`](#authentication) | Show who the stored login belongs to. |
 | [`ossprey logout`](#authentication) | Remove the stored login. |
@@ -104,7 +105,7 @@ a `verdict`, only when the scan actually reached one.
 | `OSSPREY_SCAN_DEPTH` | `--depth` | How many directory levels a project scan reads; `0` is the whole tree. Also the only way to change a [forwarder's](forwarder.md#what-is-checked) depth, which defaults to `1` unless the install reaches below the directory (a workspace root, a dependency named by local path); a requirements-file install ignores it. |
 | `OSSPREY_ON_TOO_LARGE` | `--on-too-large` | `warn` (default), `block` or `allow`: what a package the platform reports as too large to verify, or could not analyse, does. See [above](#packages-too-large-to-verify). |
 | `OSSPREY_RESOLVE_TIMEOUT` | — | Cap one uv/npm resolver invocation (default `2m`). |
-| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id and its result appears in the dashboard. |
+| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id, and re-running the same command later picks up its verdict. |
 | `OSSPREY_SCAN_CONCURRENCY` | — | How many catalogers run at once (default `8`). |
 | `OSSPREY_RESOLVE_LATEST=0` | `--no-version-lookup` | Don't resolve unpinned versions from the registry. |
 | `OSSPREY_CONFIG_DIR` | — | Where the stored login and `trust.json` live. |
@@ -217,9 +218,9 @@ reason the sign-in service gave. When your company removes your Ossprey access
 the stored login stops refreshing and `ossprey login` is refused, so ask your
 company's Ossprey admin.
 
-**API key (CI / non-interactive use).** Get a key at
-[dashboard.ossprey.com](https://dashboard.ossprey.com) and provide it via
-flag or env var.
+**API key (CI / non-interactive use).** Create one with
+`ossprey init --no-scan` (see [`init`](init.md)) and provide it via flag or
+env var.
 
 Credentials are resolved in order:
 
@@ -232,6 +233,31 @@ A logged-in session therefore wins over API keys exported in the shell; drop
 the login with `ossprey logout` (or pass `--api-key`) to force key auth. The
 credential also picks the API surface: JWTs call the `/dashboard/v1` routes,
 API keys the `/public/v1` routes — same endpoints, same behaviour.
+
+**When the API refuses a request**, the error says which kind of refusal it is,
+with the reason Ossprey gave:
+
+| Refusal | What it means | What to do |
+|---------|---------------|------------|
+| `login rejected` / `API key rejected` (401, or a 403 with no code) | The credential is missing, expired or revoked. | Run `ossprey login`, or check `OSSPREY_API_KEY`. |
+| `request refused` (403 `forbidden` or `dashboard_access_denied`) | The credential is fine, but your role in your team does not allow this. Signing in again does not help. | Ask an admin of your team if you need it. |
+| `access removed` (403 `account_removed`) | Your team removed your access to Ossprey. | Ask an admin of your team. |
+| `API key limit reached` (403 `key_limit`) | Your team has no API key slot left. | An admin must free a key or raise the team's key limit; revoking one of your own keys also frees one. |
+
+A member whose role is **Scan only** can scan with the CLI, the forwarders and
+shims, the git and brew wrappers and the pre-commit hook, and can create, list
+and revoke their own API keys, but cannot open the dashboard.
+
+## API keys
+
+`ossprey keys list` shows the API keys you created (id, name, dates and whether
+each still works). Key values are never shown again after creation.
+`ossprey keys revoke <id>` revokes one; anything still using it is refused from
+its next request. Both use your `ossprey login`, since an API key cannot manage
+API keys, and take `--url` (or `OSSPREY_API_URL`) like the other commands.
+
+To replace a key, create a new one with `ossprey init --no-scan`, put it where the
+old one was used and check it works, then revoke the old one.
 
 `--local`, `--dry-run-safe` and `--dry-run-malicious` don't talk to the API
 and don't need credentials.

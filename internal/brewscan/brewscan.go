@@ -24,6 +24,7 @@ import (
 	"github.com/ossprey/ossprey-cli/internal/alert"
 	"github.com/ossprey/ossprey-cli/internal/ansi"
 	"github.com/ossprey/ossprey-cli/internal/check"
+	"github.com/ossprey/ossprey-cli/internal/client"
 	"github.com/ossprey/ossprey-cli/internal/env"
 	"github.com/ossprey/ossprey-cli/internal/forward"
 	"github.com/ossprey/ossprey-cli/internal/gitscan"
@@ -240,15 +241,24 @@ func expand(ctx context.Context, opts Options, specs []check.Spec) []ossbom.Comp
 
 	var comps []ossbom.Component
 	failed := 0
+	var refused error
 	for i := range specs {
 		if errs[i] != nil {
 			failed++
 			note("ossprey: could not read dependencies of %s (%v)\n", specs[i].Name, errs[i])
+			if refused == nil && client.RefusalOf(errs[i]) != client.RefusalNone {
+				refused = errs[i]
+			}
 			continue
 		}
 		comps = append(comps, out[i]...)
 	}
-	if failed > 0 {
+	switch {
+	case refused != nil:
+		// Said even when quiet: a refusal will not clear on a retry, and
+		// must not read as repositories with nothing to expand.
+		fmt.Fprintf(errOut, "ossprey: warning: could not read the dependencies of %d of %d repositories, because Ossprey refused the lookup: %v; checking those repositories alone\n", failed, len(specs), refused)
+	case failed > 0:
 		fmt.Fprintf(errOut, "ossprey: warning: could not read the dependencies of %d of %d repositories; checking those repositories alone\n", failed, len(specs))
 	}
 	return comps

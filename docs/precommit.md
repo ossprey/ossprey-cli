@@ -59,7 +59,10 @@ framework manage both.
   the API's cold start) and fails open past it — override with
   `OSSPREY_PRECOMMIT_TIMEOUT` (a Go duration like `15s`). A package the
   lookup answers but could not check is warned about the same way unless you
-  opt in to blocking, below.
+  opt in to blocking, below. When Ossprey refuses the lookup (an expired login,
+  a role that does not allow it, or access your team removed), the warning
+  says the commit was not checked and gives the reason, so a refusal never
+  reads as a clean commit.
 - **A package the lookup could not check is not clean.** When Ossprey's
   known-malware data cannot be read for some packages while the rest of the
   request is answered, those packages come back as not checked, each with the

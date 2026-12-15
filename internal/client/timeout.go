@@ -16,9 +16,6 @@ const VerdictTimeoutEnv = "OSSPREY_VERDICT_TIMEOUT"
 // defaultVerdictTimeout is maxPollAttempts polls at pollInterval (~15m).
 const defaultVerdictTimeout = maxPollAttempts * pollInterval
 
-// dashboardURL is where a scan the CLI stopped waiting for still lands.
-const dashboardURL = "https://dashboard.ossprey.com"
-
 // ErrVerdictTimeout means the CLI stopped polling before the scan settled.
 // The scan itself keeps running server-side, so this is not a scan failure.
 type ErrVerdictTimeout struct {
@@ -35,9 +32,9 @@ func (e *ErrVerdictTimeout) Error() string {
 	}
 	return fmt.Sprintf(
 		"scan took too long to complete: no verdict after %s (scan %q still %s). "+
-			"The scan keeps running and its result will appear at %s; re-run later to pick up the cached verdict, "+
-			"or raise %s (e.g. %s=30m)",
-		e.Waited.Round(time.Second), e.ScanID, strings.ToLower(status), dashboardURL,
+			"The scan keeps running: re-run the same command later to pick up its verdict, "+
+			"or raise %s (e.g. %s=30m) to wait longer",
+		e.Waited.Round(time.Second), e.ScanID, strings.ToLower(status),
 		VerdictTimeoutEnv, VerdictTimeoutEnv)
 }
 

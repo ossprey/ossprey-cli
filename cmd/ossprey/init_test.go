@@ -32,9 +32,9 @@ func TestCreateCIKey_RetriesOnNameCollision(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	key := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
-	if key == nil {
-		t.Fatal("want a key after retry, got nil")
+	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	if key == nil || err != nil {
+		t.Fatalf("want a key after retry, got %v, %v", key, err)
 	}
 	if len(names) != 2 {
 		t.Fatalf("want 2 attempts, got %d (%v)", len(names), names)
@@ -58,8 +58,8 @@ func TestCreateCIKey_ExplicitNameNotRetried(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	if key := createCIKey(context.Background(), ts.URL, "jwt", "my-key", time.Hour); key != nil {
-		t.Fatalf("want nil key on conflict, got %+v", key)
+	if key, err := createCIKey(context.Background(), ts.URL, "jwt", "my-key", time.Hour); key != nil || err == nil {
+		t.Fatalf("want no key and an error on conflict, got %+v, %v", key, err)
 	}
 	if calls != 1 {
 		t.Errorf("want 1 attempt for an explicit name, got %d", calls)
@@ -73,10 +73,11 @@ func TestCreateCIKey_ServerErrorIsNonFatal(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	// Returns nil rather than panicking or aborting: init continues to the
-	// workflow file and first scan without a key.
-	if key := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour); key != nil {
-		t.Fatalf("want nil key on 500, got %+v", key)
+	// Returns the error rather than panicking or exiting: init decides whether
+	// to carry on to the scan without a key.
+	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	if key != nil || err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("want no key and the service's reason on 500, got %+v, %v", key, err)
 	}
 }
 
@@ -93,8 +94,8 @@ func TestCreateCIKey_SendsExpiryAndBearer(t *testing.T) {
 	defer ts.Close()
 
 	before := time.Now().Add(48 * time.Hour)
-	if key := createCIKey(context.Background(), ts.URL, "jwt-token", "", 48*time.Hour); key == nil {
-		t.Fatal("want a key, got nil")
+	if key, err := createCIKey(context.Background(), ts.URL, "jwt-token", "", 48*time.Hour); key == nil {
+		t.Fatalf("want a key, got nil (%v)", err)
 	}
 	if gotAuth != "Bearer jwt-token" {
 		t.Errorf("auth: got %q", gotAuth)
@@ -369,5 +370,39 @@ func TestKeyValue(t *testing.T) {
 	}
 	if got := keyValue(&client.APIKey{Key: "ospy_x"}); got != "ospy_x" {
 		t.Errorf("keyValue: got %q", got)
+	}
+}
+
+// A key is only worth failing the run over when the user asked for nothing but
+// the key: --no-scan, or --key-stdout, which implies no scan and would pipe an
+// empty secret. Otherwise the scan still runs (OSS-1387's fail-open posture).
+func TestKeyFailureIsFatal(t *testing.T) {
+	for _, tc := range []struct {
+		noScan, keyStdout, want bool
+	}{
+		{false, false, false},
+		{true, false, true},
+		{false, true, true},
+		{true, true, true},
+	} {
+		if got := keyFailureIsFatal(tc.noScan, tc.keyStdout); got != tc.want {
+			t.Errorf("keyFailureIsFatal(noScan=%v, keyStdout=%v) = %v, want %v", tc.noScan, tc.keyStdout, got, tc.want)
+		}
+	}
+}
+
+// The printed key carries its id and the CLI way to revoke it, and never sends
+// a possibly Scan only user to the dashboard.
+func TestPrintKeyIsCLIFirst(t *testing.T) {
+	var out strings.Builder
+	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"})
+	got := out.String()
+	for _, want := range []string{"key-123", "ospy_secret", "ossprey keys revoke key-123", "ossprey init --no-scan"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "dashboard") {
+		t.Errorf("output sends the user to the dashboard:\n%s", got)
 	}
 }

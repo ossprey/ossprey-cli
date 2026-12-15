@@ -76,7 +76,10 @@ Windows resolves it under `%LOCALAPPDATA%`.
    `/public/v1` with `x-api-key`, a bearer client `/dashboard/v1`. When key
    creation fails, `keyValue` returns `""` and `submit.Validate` falls back to the
    login, so the scan still happens. That fail-**open** posture is deliberate — a
-   key limit must not cost the user their scan.
+   key limit must not cost the user their scan. It holds only while a scan may
+   follow: with `--no-scan` or `--key-stdout` the key is all the user asked for,
+   so `keyFailureIsFatal` makes a failed key exit 2 with the service's reason
+   (and nothing on stdout, which a pipe would store as an empty secret).
 
    The scan is the user's **choice** (`wantScan`): `--scan`/`--no-scan` answer up
    front, otherwise an interactive terminal is prompted and a non-interactive run
@@ -96,8 +99,11 @@ Windows resolves it under `%LOCALAPPDATA%`.
    **The key cannot be recovered after creation**: the backend stores only an
    HMAC-SHA256 (`keys/api_db.py: hash_api_key`) and the list endpoint redacts it
    (`keys/get_api_keys.py: redact_key`). So "just look it up in the dashboard" is
-   not an option to offer users — print-once plus `--key-stdout` is the whole
-   surface, and the dashboard link is for revoking, not retrieving.
+   not an option to offer users. Print-once plus `--key-stdout` is the whole
+   surface, and `ossprey keys list|revoke` (`cmd/ossprey/keys.go`, on the same
+   bearer-token `/dashboard/v1/api-keys` routes) is for revoking, not
+   retrieving. Init's guidance never points at the dashboard: a Scan only member
+   cannot open it, so every hint names the CLI command instead.
 
    **Re-running is safe but not idempotent:** step 2 mints a *new* key each run
    (fresh random name, retried on a 409 collision). That is deliberate — the
@@ -705,16 +711,32 @@ scan is never held open by a backoff, and `RetryBackoff` is overridable for the
 same reason `PollBackoff` is: no test should sleep.
 
 **A poll ceiling is not a scan failure.** It returns `*ErrVerdictTimeout`
-naming the scan id and last status, because the scan keeps running and lands
-in the dashboard; real scans do exceed 15m at peak (~02:15 UTC). The service's
+naming the scan id and last status, because the scan keeps running and a re-run
+picks up its cached verdict (the message says that, not "look in the
+dashboard", which a Scan only member cannot open); real scans do exceed 15m at peak (~02:15 UTC). The service's
 `ScanExceededClientTimeout` metric counts them, so keep its threshold in step
 with the default here. Network timeouts go through `explainTimeout` so a bare
 `context deadline exceeded` never reaches the user.
 
-`401`/`403` become `authError`, which names the credential the client actually
-used (`--api-key`/env, a stored login, or a monitor id — see
-`submit.NewClient`). The raw body is a JSON blob naming no fix, so printing it
-told a user with an expired key nothing about how to recover.
+`401`/`403` become `authError`, an `*APIError` that keeps the service's `code`
+and message (`refusal.go`) and still names the credential the client actually
+used (`--api-key`/env, a stored login, or a monitor id; see
+`submit.NewClient`). Every path that talks to the service goes through it:
+submit, poll, `/malware/check`, `/tools/sbom` and the key routes.
+`APIError.Refusal()` (or `client.RefusalOf(err)`) sorts it into four kinds,
+because each needs different advice: `RefusalCredential` (a 401, or a 403 with
+no code, which is API Gateway rejecting an API key, so today's service still
+reads as a bad key) says sign in again or check the key; `RefusalRole`
+(`forbidden`, `dashboard_access_denied`, any other coded 403) prints the
+service's message and says the credential is still valid, so signing in again
+won't help; `RefusalAccountRemoved` says the same about removed access; and
+`RefusalKeyLimit` says an admin of the team must free a key or raise the limit.
+A role refusal must never tell the user to run `ossprey login`: that is the
+loop a Scan only member would otherwise be stuck in. The pre-commit hook and
+the brew wrapper still fail open on a refusal, as on any outage, but name it as
+a refusal with its reason (brew even without `OSSPREY_VERBOSE`), so it cannot
+read as a clean commit or a repository with nothing to expand. The service's
+message and code pass through `apitext.OneLine` like any API text.
 
 `auth.Save` writes through a 0600 temp file and a rename: `os.WriteFile` applies its mode only on create, so an existing 0644 `credentials.json` stayed readable. `ossprey update` compares as semver, never as strings: plain `update`/`--check` only move forward; a downgrade needs `--version` or `--force`.
 

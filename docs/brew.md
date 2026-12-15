@@ -46,7 +46,9 @@ A plain `ossprey shim install` keeps an installed brew shim. Remove it with
   checks the repo out at that commit and catalogues it. These are what a
   bottle compiles in. All of it goes in one scan.
 - Reading those dependencies is capped at 60s per install. A repo that times
-  out or fails is still checked by itself, with a warning.
+  out or fails is still checked by itself, with a warning. When Ossprey refuses
+  the lookup (an expired login, or a role that does not allow it), the warning
+  gives the reason even without `OSSPREY_VERBOSE`.
 - A monitor id cannot read repo dependencies (submit-only), so a monitor
   shim reports the repos alone.
 

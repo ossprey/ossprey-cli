@@ -30,7 +30,7 @@ $ ossprey init
 [1/3] Checking login...
 Already logged in as you@example.com.
 [2/3] Creating an API key...
-Created API key "ci-3f9a1c02" (expires 2027-08-14T09:15:00Z).
+Created API key "ci-3f9a1c02" (id 4b1e…, expires 2027-08-14T09:15:00Z).
 This is the only time it is shown — it cannot be retrieved later:
 
     ospy_...
@@ -40,12 +40,12 @@ Set it as OSSPREY_API_KEY wherever your scans run. For GitHub Actions:
 
 Treat it like a password. It stays in your terminal scrollback, so clear it
 when you're done, and don't pipe this command's output to a file or CI log.
-Lost it? Create another with `ossprey init`, and delete the unused one at
-https://dashboard.ossprey.com — where you can also revoke this one.
+Lost it? Create another with `ossprey init --no-scan`, check it works, then revoke
+this one with `ossprey keys revoke 4b1e…`. `ossprey keys list` shows all your keys.
 
 Run an example scan of this project now to check the key works? [Y/n] y
 [3/3] Scanning with your new API key...
-No malware found. See your scans at https://dashboard.ossprey.com
+No malware found.
 
 Next steps:
     Add `ossprey scan .` to your CI, with OSSPREY_API_KEY set to this key.
@@ -127,7 +127,7 @@ if you aren't already logged in.
 
 **The key is shown once and cannot be recovered** — the API stores only an
 HMAC hash of it, so neither the dashboard nor the CLI can show it again. If you
-lose it, create another and delete the old one.
+lose it, create another and revoke the old one with `ossprey keys revoke <id>`.
 
 For scripted setup, `--key-stdout` prints only the key on stdout (all progress
 output goes to stderr), so you can pipe it straight into a secret store without
@@ -139,9 +139,20 @@ ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
 
 **Re-running creates another key.** Keys are shown only once, so the usual reason
 to re-run is that you didn't save the last one — that's the intended path. But
-your account is capped at 10 keys, so if you re-run often, pass `--no-key` or
-delete the unused keys in the dashboard. If key creation fails for any reason,
-`init` warns and still runs the scan (falling back to your login).
+your team has a key limit, so if you re-run often, pass `--no-key` or revoke the
+unused keys (`ossprey keys list`, then `ossprey keys revoke <id>`).
+
+If key creation fails, what happens depends on what you asked for. When a scan
+may still follow, `init` warns and runs the scan anyway (falling back to your
+login), so a key problem never costs you the scan. With `--no-scan` or
+`--key-stdout`, the key is the whole point of the run, so `init` exits `2` with
+the reason and prints nothing on stdout. When your team has reached its key
+limit, an admin of your team must free a key or raise the limit; revoking one of
+your own unused keys also frees a slot.
+
+To replace a key that is about to expire, run `ossprey init --no-scan`, put the
+new key wherever the old one is used and check it works, then revoke the old one
+with `ossprey keys revoke <id>`.
 
 Flags:
 

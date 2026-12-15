@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/ossprey/ossprey-cli/internal/apitext"
 	"github.com/ossprey/ossprey-cli/internal/auth"
 	"github.com/ossprey/ossprey-cli/internal/client"
 	"github.com/ossprey/ossprey-cli/internal/env"
@@ -125,20 +126,29 @@ key name.`,
 				return err
 			}
 
-			// Step 2: mint an API key. Failure warns rather than aborts, so a
-			// key limit or a registry hiccup can't cost the user their scan.
+			// Step 2: mint an API key. When a scan may still follow, failure
+			// warns rather than aborts, so a key limit or a registry hiccup
+			// can't cost the user their scan. When the key is all they asked
+			// for, failing it is failing the run.
 			var key *client.APIKey
 			if noKey {
 				fmt.Fprintln(logOut, "[2/3] Skipping API key creation (--no-key)")
 			} else {
 				fmt.Fprintln(logOut, "[2/3] Creating an API key...")
-				key = createCIKey(ctx, apiURL, token, keyName, keyExpiry)
+				var keyErr error
+				key, keyErr = createCIKey(ctx, apiURL, token, keyName, keyExpiry)
+				if keyErr != nil {
+					if keyFailureIsFatal(noScan, keyStdout) {
+						return fmt.Errorf("could not create an API key: %w", keyErr)
+					}
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not create an API key: %v\n", keyErr)
+				}
 			}
 			if key != nil {
 				if keyStdout {
 					fmt.Fprintln(cmd.OutOrStdout(), key.Key)
-					fmt.Fprintf(logOut, "Created API key %q (expires %s); written to stdout.\n",
-						key.Name, key.Expiry)
+					fmt.Fprintf(logOut, "Created API key %q (id %s, expires %s); written to stdout.\n",
+						key.Name, apitext.OneLine(key.ID), key.Expiry)
 					fmt.Fprintln(logOut, "It cannot be retrieved later — the API stores only a hash.")
 				} else {
 					printKeyTo(logOut, key)
@@ -329,14 +339,22 @@ func promptYesNo(in io.Reader, out io.Writer, question string, def bool) bool {
 	}
 }
 
+// keyFailureIsFatal reports whether a key that could not be created fails the
+// run. Only when the key was all the user asked for: --no-scan, or
+// --key-stdout, which implies no scan and would otherwise hand a pipe an empty
+// secret. Any other run goes on to scan, as a key limit must not cost the scan.
+func keyFailureIsFatal(noScan, keyStdout bool) bool {
+	return noScan || keyStdout
+}
+
 // createCIKey creates an API key for CI use, retrying with fresh generated
-// names on a 409 name collision. Returns nil (after printing a warning) when
-// the key cannot be created — init continues without it.
-func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Duration) *client.APIKey {
+// names on a 409 name collision. The caller decides whether a failure ends the
+// run; the error carries the service's reason (a key_limit says what an admin
+// must do).
+func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Duration) (*client.APIKey, error) {
 	c, err := client.NewBearer(apiURL, token)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not create an API key: %v\n", err)
-		return nil
+		return nil, err
 	}
 
 	fixedName := name != ""
@@ -346,18 +364,15 @@ func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Du
 		}
 		key, err := c.CreateAPIKey(ctx, name, time.Now().Add(expiry))
 		if err == nil {
-			return key
+			return key, nil
 		}
 		var apiErr *client.APIError
 		if !fixedName && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
 			continue // name collision: try a fresh random name
 		}
-		fmt.Fprintf(os.Stderr, "warning: could not create an API key: %v\n", err)
-		fmt.Fprintln(os.Stderr, "You can create one at https://dashboard.ossprey.com.")
-		return nil
+		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "warning: could not create an API key: %d generated names collided\n", keyNameAttempts)
-	return nil
+	return nil, fmt.Errorf("%d generated names collided", keyNameAttempts)
 }
 
 // generateKeyName returns a fresh key name like "ci-a1b2c3d4". It stays within
@@ -386,7 +401,8 @@ func keyValue(key *client.APIKey) string {
 // The guidance stays CI-agnostic: init doesn't know or care whether the key is
 // destined for GitHub Actions, GitLab, Jenkins or a shell profile.
 func printKeyTo(out io.Writer, key *client.APIKey) {
-	fmt.Fprintf(out, "Created API key %q (expires %s).\n", key.Name, key.Expiry)
+	id := apitext.OneLine(key.ID)
+	fmt.Fprintf(out, "Created API key %q (id %s, expires %s).\n", key.Name, id, key.Expiry)
 	// Not a stylistic warning: the API stores only an HMAC of the key, so this
 	// really is the only time the plaintext exists anywhere.
 	fmt.Fprintln(out, "This is the only time it is shown — it cannot be retrieved later:")
@@ -397,8 +413,8 @@ func printKeyTo(out io.Writer, key *client.APIKey) {
 	// because scrollback and piped logs outlive the session.
 	fmt.Fprintln(out, "\nTreat it like a password. It stays in your terminal scrollback, so clear it")
 	fmt.Fprintln(out, "when you're done, and don't pipe this command's output to a file or CI log.")
-	fmt.Fprintln(out, "Lost it? Create another with `ossprey init`, and delete the unused one at")
-	fmt.Fprintln(out, "https://dashboard.ossprey.com — where you can also revoke this one.")
+	fmt.Fprintln(out, "Lost it? Create another with `ossprey init --no-scan`, check it works, then revoke")
+	fmt.Fprintf(out, "this one with `ossprey keys revoke %s`. `ossprey keys list` shows all your keys.\n", id)
 	fmt.Fprintln(out)
 }
 
@@ -448,6 +464,6 @@ func runFirstScan(ctx context.Context, path, apiURL, apiKey string, policy scan.
 	if tooLarge != nil {
 		return tooLarge
 	}
-	fmt.Println(noMalwareLine(sbom) + ". See your scans at https://dashboard.ossprey.com")
+	fmt.Println(noMalwareLine(sbom) + ".")
 	return nil
 }

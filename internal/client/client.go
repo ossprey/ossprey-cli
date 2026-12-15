@@ -227,20 +227,6 @@ func sleepOrDone(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// authError turns a 401/403 into something a user can act on. The raw body is
-// a JSON blob naming no fix, and the credential could have come from any of
-// three places (see submit.NewClient), so the message names all of them.
-func (c *Client) authError(status int) error {
-	switch {
-	case c.IngestToken != "":
-		return fmt.Errorf("monitor id rejected (status %d): check the id passed to --monitor", status)
-	case c.BearerToken != "":
-		return fmt.Errorf("login rejected (status %d): your session is no longer valid, run `ossprey login` to sign in again", status)
-	default:
-		return fmt.Errorf("API key rejected (status %d): check OSSPREY_API_KEY (or --api-key), or run `ossprey login`", status)
-	}
-}
-
 type submitResponse struct {
 	SBOMID string `json:"sbom_id"`
 	ScanID string `json:"scan_id"`
@@ -409,7 +395,7 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		// Graded before err, so a rejected credential is named even when its
 		// response body never finished arriving.
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return 0, nil, c.authError(status)
+			return 0, nil, c.authError(status, respBody)
 		}
 		if err != nil {
 			// A cancelled or expired context is not transient: retrying would
@@ -534,7 +520,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		// either way, so a blip here should cost a poll, not the verdict.
 		status, body, err := c.doPoll(req)
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return nil, "", c.authError(status)
+			return nil, "", c.authError(status, body)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

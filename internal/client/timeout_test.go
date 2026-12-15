@@ -47,10 +47,14 @@ func TestVerdictTimeout_NamesTheScanAndHowToRecover(t *testing.T) {
 	if got := polls.Load(); got != 4 {
 		t.Errorf("polls: got %d, want 4", got)
 	}
-	for _, want := range []string{"took too long", `"sc1"`, "still running", dashboardURL, VerdictTimeoutEnv} {
+	for _, want := range []string{"took too long", `"sc1"`, "still running", "re-run the same command", VerdictTimeoutEnv} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message %q lacks %q", err.Error(), want)
 		}
+	}
+	// CLI first: a Scan only member has no dashboard to look in.
+	if strings.Contains(err.Error(), "dashboard") {
+		t.Errorf("message %q sends the user to the dashboard", err.Error())
 	}
 }
 

@@ -9,30 +9,28 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
-// APIKey is the API's representation of a created key. Key holds the secret
-// value and is only ever populated in the creation response — the list
-// endpoint redacts it.
+// APIKey is the API's representation of a key. Key holds the secret value and
+// is only ever populated in the creation response: the list endpoint redacts
+// it. Active and LastUsed come only from the list endpoint.
 type APIKey struct {
 	ID      string `json:"id"`
 	Key     string `json:"api_key"`
 	Name    string `json:"name"`
 	Created string `json:"created"`
 	Expiry  string `json:"expiry"`
+	// Active is nil when the service did not say.
+	Active *bool `json:"-"`
+	// LastUsed is "" when the key has never been used.
+	LastUsed string `json:"-"`
 }
 
-// APIError is a non-2xx response from the Ossprey API with its user-facing
-// message decoded, so callers can branch on status (e.g. 409 name conflict).
-type APIError struct {
-	StatusCode int
-	Message    string
-}
-
-func (e *APIError) Error() string {
-	return fmt.Sprintf("API error (status %d): %s", e.StatusCode, e.Message)
-}
+// errKeysNeedLogin: the key endpoints live on the dashboard mount, and an API
+// key cannot manage API keys.
+var errKeysNeedLogin = errors.New("managing API keys requires a browser login (run `ossprey login`)")
 
 // CreateAPIKey creates a named API key expiring at the given time. Requires a
 // bearer-token client (`ossprey login`): API-key management lives on the
@@ -50,27 +48,12 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 		return nil, fmt.Errorf("marshal api key request: %w", err)
 	}
 
-	endpoint, err := url.JoinPath(c.BaseURL, "/dashboard/v1", "api-keys")
-	if err != nil {
-		return nil, fmt.Errorf("build url: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.authenticate(req)
-
-	resp, err := c.HTTP.Do(req)
+	status, respBody, err := c.keysRequest(ctx, http.MethodPost, "", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusCreated {
-		return nil, &APIError{StatusCode: resp.StatusCode, Message: apiErrorMessage(respBody)}
+	if status != http.StatusCreated {
+		return nil, c.apiError(status, respBody)
 	}
 
 	var key APIKey
@@ -83,21 +66,100 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 	return &key, nil
 }
 
-// apiErrorMessage extracts the "message" field from an API error envelope
-// ({"status":"FAILED","error":...,"message":...}), falling back to the raw
-// body.
-func apiErrorMessage(body []byte) string {
-	var envelope struct {
-		Message string `json:"message"`
-		Error   string `json:"error"`
+// ListAPIKeys lists the caller's API keys, without their secret values.
+func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
+	if c.BearerToken == "" {
+		return nil, errKeysNeedLogin
 	}
-	if err := json.Unmarshal(body, &envelope); err == nil {
-		if envelope.Message != "" {
-			return envelope.Message
+	status, body, err := c.keysRequest(ctx, http.MethodGet, "", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list api keys: %w", err)
+	}
+	if status != http.StatusOK {
+		return nil, c.apiError(status, body)
+	}
+	// Decoded loosely: a field of an unexpected type must not cost the user
+	// the ids they need to revoke a key.
+	var out struct {
+		Keys []map[string]json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("decode api key list: %w", err)
+	}
+	keys := make([]APIKey, 0, len(out.Keys))
+	for _, raw := range out.Keys {
+		k := APIKey{
+			ID:       rawString(raw["id"]),
+			Name:     rawString(raw["name"]),
+			Created:  rawString(raw["created"]),
+			Expiry:   rawString(raw["expiry"]),
+			LastUsed: rawString(raw["last_used"]),
 		}
-		if envelope.Error != "" {
-			return envelope.Error
+		var active bool
+		if json.Unmarshal(raw["active"], &active) == nil {
+			k.Active = &active
+		}
+		if k.ID != "" {
+			keys = append(keys, k)
 		}
 	}
-	return truncate(string(body), 300)
+	return keys, nil
+}
+
+// DeleteAPIKey revokes one of the caller's API keys by id.
+func (c *Client) DeleteAPIKey(ctx context.Context, id string) error {
+	if c.BearerToken == "" {
+		return errKeysNeedLogin
+	}
+	if strings.TrimSpace(id) == "" {
+		return errors.New("an API key id is required (`ossprey keys list` shows them)")
+	}
+	status, body, err := c.keysRequest(ctx, http.MethodDelete, id, nil)
+	if err != nil {
+		return fmt.Errorf("revoke api key: %w", err)
+	}
+	if status != http.StatusOK && status != http.StatusNoContent {
+		return c.apiError(status, body)
+	}
+	return nil
+}
+
+// keysRequest sends one request to /dashboard/v1/api-keys[/<id>]. The id is
+// escaped as a single path segment, so it can never retarget the request.
+func (c *Client) keysRequest(ctx context.Context, method, id string, body io.Reader) (int, []byte, error) {
+	endpoint, err := url.JoinPath(c.BaseURL, "/dashboard/v1", "api-keys")
+	if err != nil {
+		return 0, nil, fmt.Errorf("build url: %w", err)
+	}
+	if id != "" {
+		endpoint += "/" + url.PathEscape(id)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c.authenticate(req)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return resp.StatusCode, nil, fmt.Errorf("read response: %w", err)
+	}
+	return resp.StatusCode, respBody, nil
+}
+
+// rawString returns a JSON string value, or "" for null, a missing field or
+// any other type.
+func rawString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }
