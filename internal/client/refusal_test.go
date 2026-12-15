@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
 )
@@ -198,7 +199,8 @@ func TestIsRefusal(t *testing.T) {
 		{"conflict", &APIError{StatusCode: 409, Code: "retry"}, RefusalNone},
 		{"wrapped role refusal", errors.Join(errors.New("context"), role), RefusalRole},
 		{"redacted role refusal", &redactedError{err: role, msg: "x"}, RefusalRole},
-		{"other coded 403", &APIError{StatusCode: 403, Code: "membership_disabled"}, RefusalRole},
+		{"other coded 403", &APIError{StatusCode: 403, Code: "membership_disabled"}, RefusalOther},
+		{"legacy key", &APIError{StatusCode: 403, Code: "legacy_key"}, RefusalOther},
 		{"account removed as 401", &APIError{StatusCode: 401, Code: "account_removed"}, RefusalAccountRemoved},
 	}
 	for _, tt := range tests {
@@ -277,6 +279,8 @@ func TestValidKeyID(t *testing.T) {
 		"..":                                   false,
 		"a/b":                                  false,
 		"a b":                                  false,
+		"ospy_" + strings.Repeat("ab", 32):     false,
+		"OSPI_" + strings.Repeat("ab", 32):     false,
 		strings.Repeat("a", 129):               false,
 	} {
 		if got := ValidKeyID(id); got != want {
@@ -412,5 +416,77 @@ func TestRefusalRedactsTheCredentialSent(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A refusal code the CLI has no specific advice for prints the service's own
+// message and nothing that could send the user the wrong way: a legacy key is
+// not "still valid", and an admin may not be who can help.
+func TestOtherRefusalsGiveOnlyTheServiceReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"You have an API key from before teams, and it can't move to a team. Delete it, then accept again.","code":"legacy_key"}`)
+	}))
+	defer srv.Close()
+	err := mustNew(t, srv.URL, "key-12345678").Submit(context.Background(), ossbom.MiniBOM{})
+	if RefusalOf(err) != RefusalOther {
+		t.Fatalf("err = %v, want RefusalOther", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"legacy_key", "before teams"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	for _, not := range []string{"still valid", "ask an admin", "ossprey login"} {
+		if strings.Contains(msg, not) {
+			t.Errorf("message %q should not contain %q", msg, not)
+		}
+	}
+}
+
+// A credential with surrounding spaces goes on the wire trimmed, and an echo
+// of the trimmed value is redacted too.
+func TestRefusalRedactsTheTrimmedCredential(t *testing.T) {
+	const key = "ospy_0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"saw `+r.Header.Get("x-api-key")+`","code":"forbidden"}`)
+	}))
+	defer srv.Close()
+	err := mustNew(t, srv.URL, key+" ").Submit(context.Background(), ossbom.MiniBOM{})
+	if err == nil || strings.Contains(err.Error(), key[5:17]) {
+		t.Errorf("credential leaked: %v", err)
+	}
+}
+
+// Non-refusal errors from the lookup and repo SBOM paths are scrubbed too.
+func TestOtherErrorPathsRedactTheCredential(t *testing.T) {
+	const key = "ospy_0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"message":"saw `+r.Header.Get("x-api-key")+`"}`)
+	}))
+	defer srv.Close()
+	c := mustNew(t, srv.URL, key)
+	_, err1 := c.CheckMalware(context.Background(), []string{"pkg:npm/a@1.0.0"})
+	_, err2 := c.RepoSBOM(context.Background(), "pkg:github/o/r@v1")
+	for _, err := range []error{err1, err2} {
+		if err == nil || strings.Contains(err.Error(), key[5:17]) {
+			t.Errorf("credential leaked or no error: %v", err)
+		}
+	}
+}
+
+// A message cut to length stays valid UTF-8.
+func TestRefusalMessageCutStaysValidUTF8(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"`+strings.Repeat("a", 299)+`é tail","code":"forbidden"}`)
+	}))
+	defer srv.Close()
+	err := mustNew(t, srv.URL, "key-12345678").Submit(context.Background(), ossbom.MiniBOM{})
+	if err == nil || !utf8.ValidString(err.Error()) {
+		t.Errorf("invalid UTF-8: %q", err)
 	}
 }

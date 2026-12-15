@@ -243,6 +243,7 @@ with the reason Ossprey gave:
 | `request refused` (403 `forbidden` or `dashboard_access_denied`) | The credential is fine, but your role in your team does not allow this. Signing in again does not help. | Ask an admin of your team if you need it. |
 | `access removed` (403 `account_removed`) | Your team removed your access to Ossprey. | Ask an admin of your team. |
 | `API key limit reached` (403 `key_limit`) | Your team has no API key slot left. | An admin must free a key or raise the team's key limit; revoking one of your own keys also frees one. |
+| `request refused` (any other coded 403, such as `legacy_key`) | Ossprey refused the request for the reason it gives. | Follow the reason in the message. |
 
 A member whose role is **Scan only** can scan with the CLI, the forwarders and
 shims, the git and brew wrappers and the pre-commit hook, and can create, list

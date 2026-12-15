@@ -42,7 +42,7 @@ func (c *Client) RepoSBOM(ctx context.Context, purl string) ([]ossbom.Component,
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, c.authError(resp.StatusCode, body)
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("repo sbom failed (status %d): %s", resp.StatusCode, truncate(apiErrorMessage(body), 200))
+		return nil, fmt.Errorf("repo sbom failed (status %d): %s", resp.StatusCode, truncate(c.bodyText(body), 200))
 	}
 	var out struct {
 		Components []struct {

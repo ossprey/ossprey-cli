@@ -64,3 +64,31 @@ func TestExpandSaysWhyALookupWasRefused(t *testing.T) {
 		})
 	}
 }
+
+// Each distinct refusal is named: a role refusal must not hide behind an
+// expired login on another repository, and an unrelated failure is not
+// blamed on either.
+func TestExpandNamesEachDistinctRefusal(t *testing.T) {
+	stub(t, false)
+	errsByRepo := map[string]error{
+		"pkg:github/a/b@1": errors.New("repo sbom: timeout"),
+		"pkg:github/c/d@1": &client.APIError{StatusCode: 401},
+		"pkg:github/e/f@1": &client.APIError{StatusCode: 403, Code: client.CodeForbidden, Message: "You do not have permission to do that."},
+		"pkg:github/g/h@1": &client.APIError{StatusCode: 403, Code: client.CodeForbidden, Message: "You do not have permission to do that."},
+	}
+	setRepoSBOM(func(purl string) ([]ossbom.Component, error) { return nil, errsByRepo[purl] })
+	specs := []check.Spec{{Name: "a/b", Version: "1"}, {Name: "c/d", Version: "1"}, {Name: "e/f", Version: "1"}, {Name: "g/h", Version: "1"}}
+	expand(context.Background(), Options{}, specs)
+	out := errOut.(*bytes.Buffer).String()
+	for _, want := range []string{"rejected (status 401)", "You do not have permission to do that.", "4 of 4"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q lacks %q", out, want)
+		}
+	}
+	if strings.Count(out, "You do not have permission") != 1 {
+		t.Errorf("a repeated refusal should be named once:\n%s", out)
+	}
+	if strings.Contains(out, "timeout") {
+		t.Errorf("an unrelated failure's detail is verbose-only:\n%s", out)
+	}
+}

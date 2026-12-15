@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ossprey/ossprey-cli/internal/monitor"
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
@@ -583,9 +584,14 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 	return nil, "", timedOut()
 }
 
+// truncate cuts s to at most n bytes, on a rune boundary so the result stays
+// valid UTF-8.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "..."
 }

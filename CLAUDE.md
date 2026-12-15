@@ -728,21 +728,26 @@ and message (`refusal.go`) and still names the credential the client actually
 used (`--api-key`/env, a stored login, or a monitor id; see
 `submit.NewClient`). Every path that talks to the service goes through it:
 submit, poll, `/malware/check`, `/tools/sbom` and the key routes.
-`APIError.Refusal()` (or `client.RefusalOf(err)`) sorts it into four kinds,
+`APIError.Refusal()` (or `client.RefusalOf(err)`) sorts it into five kinds,
 because each needs different advice: `RefusalCredential` (a 401, or a 403 with
 no code, which is API Gateway rejecting an API key, so today's service still
 reads as a bad key) says sign in again or check the key; `RefusalRole`
-(`forbidden`, `dashboard_access_denied`, any other coded 403) prints the
-service's message and says the credential is still valid, so signing in again
-won't help; `RefusalAccountRemoved` says the same about removed access; and
-`RefusalKeyLimit` says an admin of the team must free a key or raise the limit.
+(`forbidden`, `dashboard_access_denied`) prints the service's message and says
+the credential is still valid, so signing in again won't help;
+`RefusalAccountRemoved` says the same about removed access; `RefusalKeyLimit`
+says an admin of the team must free a key or raise the limit; and
+`RefusalOther` (any other coded 403, such as `legacy_key`) prints only the
+service's message, since role advice would be wrong there.
 A role refusal must never tell the user to run `ossprey login`: that is the
 loop a Scan only member would otherwise be stuck in. The pre-commit hook and
 the brew wrapper still fail open on a refusal, as on any outage, but name it as
 a refusal with its reason (brew even without `OSSPREY_VERBOSE`), so it cannot
 read as a clean commit or a repository with nothing to expand. The service's
-message and code pass through `apitext.OneLine` like any API text, with a
-monitor id redacted. `CheckMalware` returns the batches answered before an
+message and code pass through `apitext.OneLine` like any API text, with the
+credential the client sent (monitor id, API key or bearer token, as configured
+and as trimmed onto the wire) scrubbed first, and `truncate` cuts on a rune
+boundary. `ValidKeyID` also refuses an `ospy_`/`ospi_` secret, so a key pasted
+where an id belongs never reaches a URL or a message. `CheckMalware` returns the batches answered before an
 error beside it, so malware an earlier batch confirmed still blocks the commit
 with exit 1 when a later batch is refused or fails. The key routes never follow
 a redirect (a followed one turned a DELETE into a GET whose 200 read as a

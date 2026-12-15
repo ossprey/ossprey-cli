@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -36,8 +37,12 @@ type APIKey struct {
 var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // ValidKeyID reports whether id is safe to put in a request path and in a
-// suggested command.
+// suggested command. A key or monitor secret (ospy_..., ospi_...) matches the
+// character set but is never an id, and must not land in a URL or a message.
 func ValidKeyID(id string) bool {
+	if p := strings.ToLower(id); strings.HasPrefix(p, "ospy_") || strings.HasPrefix(p, "ospi_") {
+		return false
+	}
 	return keyIDPattern.MatchString(id)
 }
 

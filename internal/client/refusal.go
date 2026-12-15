@@ -34,13 +34,17 @@ const (
 	// key it does not accept.
 	RefusalCredential
 	// RefusalRole: the credential is valid but the caller's role in the team
-	// does not allow this (forbidden, dashboard_access_denied, or any other
-	// coded 403). Signing in again changes nothing.
+	// does not allow this (forbidden, dashboard_access_denied). Signing in
+	// again changes nothing.
 	RefusalRole
 	// RefusalAccountRemoved: the team removed this person's access.
 	RefusalAccountRemoved
 	// RefusalKeyLimit: the team is at its API key limit.
 	RefusalKeyLimit
+	// RefusalOther: a coded 403 the CLI has no specific advice for
+	// (legacy_key, membership_disabled...). The service's own message is the
+	// whole of what is said.
+	RefusalOther
 )
 
 func (r Refusal) String() string {
@@ -53,6 +57,8 @@ func (r Refusal) String() string {
 		return "account removed"
 	case RefusalKeyLimit:
 		return "key limit"
+	case RefusalOther:
+		return "other"
 	}
 	return "none"
 }
@@ -96,8 +102,10 @@ func (e *APIError) Refusal() Refusal {
 		return RefusalCredential
 	case e.Code == CodeKeyLimit:
 		return RefusalKeyLimit
-	default:
+	case e.Code == CodeForbidden || e.Code == CodeDashboardAccessDenied:
 		return RefusalRole
+	default:
+		return RefusalOther
 	}
 }
 
@@ -126,6 +134,8 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("access removed (%s): %s Signing in again won't help. "+
 			"If you think this is a mistake, ask an admin of your team.",
 			label, sentence(or(e.Message, "Your organisation has removed your access to Ossprey.")))
+	case RefusalOther:
+		return fmt.Sprintf("request refused (%s): %s", label, sentence(or(e.Message, "Ossprey refused this request.")))
 	case RefusalKeyLimit:
 		return fmt.Sprintf("API key limit reached (%s): %s An admin of your team must free a key or raise the team's key limit "+
 			"before another can be created. `ossprey keys list` shows your own keys, and `ossprey keys revoke <id>` frees one of them.",
@@ -176,7 +186,9 @@ func (c *Client) scrub(s string) string {
 	if c.IngestToken != "" {
 		s = strings.ReplaceAll(s, c.IngestToken, monitor.Redact(c.IngestToken))
 	}
-	for _, secret := range []string{c.APIKey, c.BearerToken} {
+	// Both as configured and as sent: HTTP trims the header value, so an
+	// echo carries the trimmed form.
+	for _, secret := range []string{c.APIKey, strings.TrimSpace(c.APIKey), c.BearerToken, strings.TrimSpace(c.BearerToken)} {
 		// A very short value would redact ordinary words; real credentials
 		// are far longer.
 		if len(secret) >= 8 {
