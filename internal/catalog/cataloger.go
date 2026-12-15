@@ -53,6 +53,14 @@ func hostPath(root, realPath string) string {
 	return filepath.Join(root, realPath)
 }
 
+// fileReader reads a file by the RealPath a resolver gave for it.
+type fileReader func(realPath string) ([]byte, error)
+
+// hostReader reads a resolver path from the directory tree under root.
+func hostReader(root string) fileReader {
+	return func(realPath string) ([]byte, error) { return os.ReadFile(hostPath(root, realPath)) }
+}
+
 // catalogByGlob runs parse against every file matching glob under the
 // resolver's root, dedup'd by (name, version). Shared by every ossprey-*
 // cataloger — they differ only by glob + parse.

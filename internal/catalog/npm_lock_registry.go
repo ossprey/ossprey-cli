@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -22,12 +21,17 @@ import (
 // Lockfiles are parsed at most once per Catalog run (cache keyed by path).
 // Not safe for concurrent use — Catalog consumes cataloger output serially.
 type npmLockClassifier struct {
-	root  string
-	cache map[string]map[string]struct{} // lockfile abs path -> registry name@version set
+	read  fileReader
+	cache map[string]map[string]struct{} // lockfile path -> registry name@version set
 }
 
 func newNpmLockClassifier(root string) *npmLockClassifier {
-	return &npmLockClassifier{root: root, cache: map[string]map[string]struct{}{}}
+	return newNpmLockClassifierFrom(hostReader(root))
+}
+
+// newNpmLockClassifierFrom returns a classifier reading lockfiles with read.
+func newNpmLockClassifierFrom(read fileReader) *npmLockClassifier {
+	return &npmLockClassifier{read: read, cache: map[string]map[string]struct{}{}}
 }
 
 // isRegistryDep reports whether the syft lock package p appears in its
@@ -39,7 +43,7 @@ func (c *npmLockClassifier) isRegistryDep(p pkg.Package) bool {
 		if filepath.Base(l.RealPath) != "package-lock.json" {
 			continue
 		}
-		if _, ok := c.registryEntries(hostPath(c.root, l.RealPath))[key]; ok {
+		if _, ok := c.registryEntries(l.RealPath)[key]; ok {
 			return true
 		}
 	}
@@ -70,7 +74,7 @@ func (c *npmLockClassifier) registryEntries(lockPath string) map[string]struct{}
 	set := map[string]struct{}{}
 	c.cache[lockPath] = set
 
-	data, err := os.ReadFile(lockPath)
+	data, err := c.read(lockPath)
 	if err != nil {
 		return set
 	}

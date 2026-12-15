@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,20 @@ type Options struct {
 	// Trust names the sources whose packages are left out of the SBOM: not
 	// checked, and not sent. See internal/trust.
 	Trust trust.Policy
+	// Image, when set, catalogues this container image instead of Path. See
+	// catalog.CatalogImage.
+	Image string
+	// ImageSource and ImagePlatform pick where Image is read from and which
+	// platform of a multi-arch image; empty detects the one and takes the
+	// host's other.
+	ImageSource   string
+	ImagePlatform string
+	// Progress, when set, receives one line naming the image that was read.
+	Progress io.Writer
 }
+
+// ImageSources lists the values Options.ImageSource accepts besides "" (detect).
+var ImageSources = catalog.ImageSources
 
 // ErrNoComponents is returned by InjectTestVulnerability when nothing was catalogued.
 var ErrNoComponents = errors.New("no components found to inject test vulnerability")
@@ -52,6 +66,9 @@ var ErrNoComponents = errors.New("no components found to inject test vulnerabili
 // Run catalogues `path` and returns a populated SBOM (no vulnerabilities).
 // Callers decide what to do next: dump JSON, submit to API, etc.
 func Run(ctx context.Context, opts Options) (*ossbom.SBOM, error) {
+	if opts.Image != "" {
+		return runImage(ctx, opts)
+	}
 	if _, err := os.Stat(opts.Path); err != nil {
 		return nil, fmt.Errorf("scan path: %w", err)
 	}
@@ -83,12 +100,60 @@ func Run(ctx context.Context, opts Options) (*ossbom.SBOM, error) {
 	}
 	host, _ := os.Hostname() // best-effort; empty hostname is acceptable
 
-	scanEnv := ossbom.Environment{Path: abs, MachineName: host}
+	// Fallback only: an ADO agent checks out into ".../1/s", so CI names it instead.
+	return buildSBOM(ctx, pkgs, ossbom.Environment{Path: abs, MachineName: host}, filepath.Base(abs)), nil
+}
+
+// runImage catalogues a container image. The SBOM names the image where a
+// path scan names the directory.
+func runImage(ctx context.Context, opts Options) (*ossbom.SBOM, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
+	pkgs, info, err := catalog.CatalogImage(ctx, opts.Image, catalog.ImageOptions{
+		Source:   opts.ImageSource,
+		Platform: opts.ImagePlatform,
+		Trust:    opts.Trust,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("catalog image: %w", err)
+	}
+	if opts.Progress != nil {
+		id := info.ManifestDigest
+		if id == "" {
+			id = info.ID
+		}
+		fmt.Fprintf(opts.Progress, "ossprey: read image %s from %s (%s), %d component(s)\n", opts.Image, info.Source, id, len(pkgs))
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintf(os.Stderr, "ossprey: scan deadline (%s) reached; emitting %d component(s) cataloged so far\n", opts.Timeout, len(pkgs))
+	}
+	host, _ := os.Hostname()
+	return buildSBOM(ctx, pkgs, ossbom.Environment{Path: opts.Image, MachineName: host}, imageProject(opts.Image)), nil
+}
+
+// imageProject names an image for the dashboard: an archive or layout by its
+// file name, a reference by its repository without tag or digest.
+func imageProject(ref string) string {
+	if _, err := os.Stat(ref); err == nil {
+		return filepath.Base(ref)
+	}
+	repo, _, _ := strings.Cut(ref, "@")
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo
+}
+
+// buildSBOM turns catalogued packages into an SBOM for scanEnv, with project
+// as the name when neither CI nor the environment names one.
+func buildSBOM(ctx context.Context, pkgs []catalog.Package, scanEnv ossbom.Environment, project string) *ossbom.SBOM {
 	env.Overlay(&scanEnv)
 	identity.Stamp(&scanEnv)
-	// Fallback only: an ADO agent checks out into ".../1/s", so CI names it instead.
 	if scanEnv.Project == "" {
-		scanEnv.Project = filepath.Base(abs)
+		scanEnv.Project = project
 	}
 	sbom := ossbom.New(scanEnv)
 	sbom.Name = scanEnv.Project
@@ -118,10 +183,15 @@ func Run(ctx context.Context, opts Options) (*ossbom.SBOM, error) {
 		if p.Local {
 			c.Metadata = map[string]any{"local": true}
 		}
+		// The image layers the package's files came from; Location holds the
+		// install path inside the image.
+		if len(p.Layers) > 0 {
+			c.Metadata = map[string]any{"layers": p.Layers}
+		}
 		sbom.AddComponent(c)
 	}
 
-	return sbom, nil
+	return sbom
 }
 
 // TrustedEntry is the warning recorded for a package left out of a scan

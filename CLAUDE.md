@@ -550,6 +550,44 @@ warned about that mirror in a monorepo whose Rust project, in a subdirectory,
 builds from a proven vendor tree. It runs only when a
 crate goes out unmarked, so a scan with no Rust never mentions cargo.
 
+#### Container images (`scan --image`, OSS-999)
+
+`CatalogImage` (`image.go`) reads an image's squashed filesystem with syft's
+installed-package catalogers (Python dist-info, `node_modules` package.json,
+cargo-auditable binaries) plus its lockfile catalogers, and never builds the
+resolvers: an image is a built artefact, so a versionless entry is dropped
+rather than resolved to latest. Two things keep the binary smaller (+5.0 MB
+rather than +6.9 MB; registry, archive and OCI reading is about 3 MB of the 5, the Docker and Podman daemon clients 1.4 MB, cargo-auditable 0.7 MB): the stereoscope providers are listed by hand in
+`imageProviders` instead of going through `stereoscope.GetImage`, and
+`image_resolver.go` is a copy of syft's internal squash resolver, because
+syft's public wrapper `syft/source/stereoscopesource` imports every provider,
+containerd's client and the Singularity reader included. Do not swap either
+back for the library call without measuring `make build`. A lockfile inside
+a package sink is that package's own dev tree and is dropped
+(`keepImagePackage`), as `cargo vendor` locks are on disk; the image's own
+`package.json`/`pyproject.toml` is dropped as a root manifest is. The
+directory scan's lockfile helpers (`requirementPins`, `npmLockClassifier`,
+`NpmLockCataloger`'s parser) read through a `fileReader`, so the image path
+runs them through the image resolver rather than host paths. Registry trust is
+stricter than on disk: any sighting without a recorded registry (every
+installed copy) vetoes it for that component, and crates get none, since the
+image's cargo configs are not read for source replacement. `--image-platform`
+is refused for an archive or OCI layout, whose stereoscope readers take no
+platform and would silently ignore it. Three stereoscope v0.1.23 behaviours
+are worked around rather than trusted. A link it cannot resolve (a cycle) fails
+the whole glob, and syft's catalogers skip a glob that errors, so one crafted
+`package.json` link hid every npm package: the resolver then matches files one
+by one (`searchEach`) and warns about the link. Its archive and layout readers
+ignore ctx, so `provide` stops waiting at the `--timeout` deadline and fails the
+scan rather than emit nothing as clean, cleaning up once the abandoned load ends.
+And a provider whose image fails to read cleans up the generator it was given,
+so each provider gets its own child (`firstImage`). A Python lockfile entry for
+the image's own code (uv editable, virtual or directory, a poetry or pdm
+directory) is dropped (`pythonLockLocals`), since syft keeps only the source's
+value; a local archive is kept and checked. OS packages
+(apk/dpkg/rpm) are not catalogued: `ossbomType` has no type for them, and
+the API contract would need one first.
+
 #### Why the npm resolve skips workspace members (OSS-1353)
 
 `NpmResolveCataloger` stands down for a manifest whose own dir ships a lockfile,
