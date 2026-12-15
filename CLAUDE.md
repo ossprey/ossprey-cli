@@ -716,9 +716,10 @@ scan is never held open by a backoff, and `RetryBackoff` is overridable for the
 same reason `PollBackoff` is: no test should sleep.
 
 **A poll ceiling is not a scan failure.** It returns `*ErrVerdictTimeout`
-naming the scan id and last status, because the scan keeps running and a re-run
-picks up its cached verdict (the message says that, not "look in the
-dashboard", which a Scan only member cannot open); real scans do exceed 15m at peak (~02:15 UTC). The service's
+naming the scan id and last status, because the scan keeps running. A re-run
+submits a new scan (the submission dedupe window is only 60s), which reuses the
+package analyses the first one finished and so settles sooner; the message says
+that rather than "look in the dashboard", which a Scan only member cannot open; real scans do exceed 15m at peak (~02:15 UTC). The service's
 `ScanExceededClientTimeout` metric counts them, so keep its threshold in step
 with the default here. Network timeouts go through `explainTimeout` so a bare
 `context deadline exceeded` never reaches the user.

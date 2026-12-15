@@ -105,7 +105,7 @@ a `verdict`, only when the scan actually reached one.
 | `OSSPREY_SCAN_DEPTH` | `--depth` | How many directory levels a project scan reads; `0` is the whole tree. Also the only way to change a [forwarder's](forwarder.md#what-is-checked) depth, which defaults to `1` unless the install reaches below the directory (a workspace root, a dependency named by local path); a requirements-file install ignores it. |
 | `OSSPREY_ON_TOO_LARGE` | `--on-too-large` | `warn` (default), `block` or `allow`: what a package the platform reports as too large to verify, or could not analyse, does. See [above](#packages-too-large-to-verify). |
 | `OSSPREY_RESOLVE_TIMEOUT` | — | Cap one uv/npm resolver invocation (default `2m`). |
-| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id, and re-running the same command later picks up its verdict. |
+| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id. Re-running the same command later submits a new scan, which reuses what the first one already analysed. |
 | `OSSPREY_SCAN_CONCURRENCY` | — | How many catalogers run at once (default `8`). |
 | `OSSPREY_RESOLVE_LATEST=0` | `--no-version-lookup` | Don't resolve unpinned versions from the registry. |
 | `OSSPREY_CONFIG_DIR` | — | Where the stored login and `trust.json` live. |

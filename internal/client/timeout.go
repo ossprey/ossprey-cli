@@ -32,8 +32,8 @@ func (e *ErrVerdictTimeout) Error() string {
 	}
 	return fmt.Sprintf(
 		"scan took too long to complete: no verdict after %s (scan %q still %s). "+
-			"The scan keeps running: re-run the same command later to pick up its verdict, "+
-			"or raise %s (e.g. %s=30m) to wait longer",
+			"The scan keeps running. Re-running the same command later submits a new scan, which reuses "+
+			"what this one has already analysed and so should finish sooner; or raise %s (e.g. %s=30m) to wait longer",
 		e.Waited.Round(time.Second), e.ScanID, strings.ToLower(status),
 		VerdictTimeoutEnv, VerdictTimeoutEnv)
 }

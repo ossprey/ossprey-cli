@@ -47,7 +47,7 @@ func TestVerdictTimeout_NamesTheScanAndHowToRecover(t *testing.T) {
 	if got := polls.Load(); got != 4 {
 		t.Errorf("polls: got %d, want 4", got)
 	}
-	for _, want := range []string{"took too long", `"sc1"`, "still running", "re-run the same command", VerdictTimeoutEnv} {
+	for _, want := range []string{"took too long", `"sc1"`, "still running", "Re-running the same command later submits a new scan", VerdictTimeoutEnv} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message %q lacks %q", err.Error(), want)
 		}

@@ -47,6 +47,7 @@ func TestExpandSaysWhyALookupWasRefused(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OSSPREY_VERBOSE", "") // the assertions are about quiet output
 			stub(t, false)
 			setRepoSBOM(func(string) ([]ossbom.Component, error) { return nil, tt.err })
 			expand(context.Background(), Options{}, specs)
@@ -69,6 +70,7 @@ func TestExpandSaysWhyALookupWasRefused(t *testing.T) {
 // expired login on another repository, and an unrelated failure is not
 // blamed on either.
 func TestExpandNamesEachDistinctRefusal(t *testing.T) {
+	t.Setenv("OSSPREY_VERBOSE", "") // the assertions are about quiet output
 	stub(t, false)
 	errsByRepo := map[string]error{
 		"pkg:github/a/b@1": errors.New("repo sbom: timeout"),
