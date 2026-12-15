@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,6 +53,32 @@ func TestPrecommitRefusalSaysWhy(t *testing.T) {
 			}
 			if strings.Contains(got, "unavailable") {
 				t.Errorf("a refusal was reported as an outage: %q", got)
+			}
+		})
+	}
+}
+
+// Malware an earlier batch confirmed blocks the commit even when a later batch
+// was refused or failed: the refusal is named, and exit 1 wins.
+func TestPrecommitMalwareBeatsALaterFailure(t *testing.T) {
+	for name, failure := range map[string]error{
+		"refusal": &client.APIError{StatusCode: 403, Code: client.CodeForbidden, Message: "You do not have permission to do that."},
+		"outage":  errors.New("malware check failed (status 503): busy"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubPrecommit(t, oneStagedPackage(),
+				func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+					return client.MalwareCheck{Malicious: []client.MalwareHit{{Purl: "pkg:npm/evil-pkg@1.2.3", Reason: "stealer"}}}, failure
+				})
+			var out bytes.Buffer
+			if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != 1 {
+				t.Fatalf("exit %d, want 1: confirmed malware must block\n%s", code, out.String())
+			}
+			got := out.String()
+			for _, want := range []string{"commit blocked", "evil-pkg", "not checked"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("output %q lacks %q", got, want)
+				}
 			}
 		})
 	}

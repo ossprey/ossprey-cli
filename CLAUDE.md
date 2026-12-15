@@ -79,7 +79,11 @@ Windows resolves it under `%LOCALAPPDATA%`.
    key limit must not cost the user their scan. It holds only while a scan may
    follow: with `--no-scan` or `--key-stdout` the key is all the user asked for,
    so `keyFailureIsFatal` makes a failed key exit 2 with the service's reason
-   (and nothing on stdout, which a pipe would store as an empty secret).
+   (under `--key-stdout` nothing reaches stdout, which a pipe would otherwise
+   store as an empty secret). Everything printed about a created key passes
+   through `describeKey`/`apitext`, and the client refuses a key value that is
+   not one printable token and drops an id `client.ValidKeyID` rejects, since
+   both are pasted into secret stores and suggested commands.
 
    The scan is the user's **choice** (`wantScan`): `--scan`/`--no-scan` answer up
    front, otherwise an interactive terminal is prompted and a non-interactive run
@@ -736,7 +740,12 @@ loop a Scan only member would otherwise be stuck in. The pre-commit hook and
 the brew wrapper still fail open on a refusal, as on any outage, but name it as
 a refusal with its reason (brew even without `OSSPREY_VERBOSE`), so it cannot
 read as a clean commit or a repository with nothing to expand. The service's
-message and code pass through `apitext.OneLine` like any API text.
+message and code pass through `apitext.OneLine` like any API text, with a
+monitor id redacted. `CheckMalware` returns the batches answered before an
+error beside it, so malware an earlier batch confirmed still blocks the commit
+with exit 1 when a later batch is refused or fails. The key routes never follow
+a redirect (a followed one turned a DELETE into a GET whose 200 read as a
+revocation) and take only ids `ValidKeyID` accepts.
 
 `auth.Save` writes through a 0600 temp file and a rename: `os.WriteFile` applies its mode only on create, so an existing 0644 `credentials.json` stayed readable. `ossprey update` compares as semver, never as strings: plain `update`/`--check` only move forward; a downgrade needs `--version` or `--force`.
 

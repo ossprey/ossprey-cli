@@ -55,6 +55,21 @@ func TestListAPIKeysToleratesOddFields(t *testing.T) {
 	}
 }
 
+// A response that is not a key list must not read as "you have no keys".
+func TestListAPIKeysRejectsMalformedResponses(t *testing.T) {
+	for _, body := range []string{`{}`, `{"keys":null}`, `{"keys":"x"}`, `[]`, `{"keys":[{"name":"no id"}]}`, `{"keys":[{"id":"../x"}]}`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			if keys, err := mustNewBearer(t, srv.URL, "jwt").ListAPIKeys(context.Background()); err == nil {
+				t.Errorf("accepted %s as %+v", body, keys)
+			}
+		})
+	}
+}
+
 func TestDeleteAPIKey(t *testing.T) {
 	var gotMethod, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,12 +78,43 @@ func TestDeleteAPIKey(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := mustNewBearer(t, srv.URL, "jwt").DeleteAPIKey(context.Background(), "key 1/x"); err != nil {
+	const id = "3f2b6c1e-9a4d-4e57-8b1a-2c3d4e5f6a7b"
+	if err := mustNewBearer(t, srv.URL, "jwt").DeleteAPIKey(context.Background(), id); err != nil {
 		t.Fatalf("DeleteAPIKey: %v", err)
 	}
-	// The id is one path segment, whatever it holds.
-	if gotMethod != http.MethodDelete || gotPath != "/dashboard/v1/api-keys/key%201%2Fx" {
+	if gotMethod != http.MethodDelete || gotPath != "/dashboard/v1/api-keys/"+id {
 		t.Errorf("request: %s %s", gotMethod, gotPath)
+	}
+}
+
+// An id is one path segment of a known shape. Dot segments, slashes and the
+// like would retarget the DELETE, so they never reach the network.
+func TestDeleteAPIKeyRejectsIDsThatCouldRetargetTheRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request sent for a bad id: %s %s", r.Method, r.URL.EscapedPath())
+	}))
+	defer srv.Close()
+	c := mustNewBearer(t, srv.URL, "jwt")
+	for _, id := range []string{"", " ", ".", "..", "a/b", "../keys", "a?b", "a#b", "a b", "k\n", strings.Repeat("a", 200)} {
+		if err := c.DeleteAPIKey(context.Background(), id); err == nil {
+			t.Errorf("id %q accepted", id)
+		}
+	}
+}
+
+// A redirect is not a revocation: following it turned a DELETE into a GET of
+// the collection, which answered 200 and read as success.
+func TestDeleteAPIKeyDoesNotFollowRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			io.WriteString(w, `{"keys":[]}`)
+			return
+		}
+		http.Redirect(w, r, "/dashboard/v1/api-keys", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	if err := mustNewBearer(t, srv.URL, "jwt").DeleteAPIKey(context.Background(), "k1"); err == nil {
+		t.Fatal("a redirected revocation reported success")
 	}
 }
 

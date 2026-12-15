@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ossprey/ossprey-cli/internal/apitext"
+	"github.com/ossprey/ossprey-cli/internal/monitor"
 )
 
 // Error codes the service puts in a refusal's body (orgs/errors.py
@@ -163,6 +164,12 @@ func (c *Client) credential() string {
 // credential.
 func (c *Client) apiError(status int, body []byte) *APIError {
 	code, msg := decodeErrorBody(body)
+	if c.IngestToken != "" {
+		// The monitor id is the whole credential and travels in the path; a
+		// message that echoes the path must not print it.
+		msg = strings.ReplaceAll(msg, c.IngestToken, monitor.Redact(c.IngestToken))
+		code = strings.ReplaceAll(code, c.IngestToken, monitor.Redact(c.IngestToken))
+	}
 	return &APIError{StatusCode: status, Code: code, Message: msg, credential: c.credential()}
 }
 

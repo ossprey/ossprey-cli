@@ -146,7 +146,8 @@ If key creation fails, what happens depends on what you asked for. When a scan
 may still follow, `init` warns and runs the scan anyway (falling back to your
 login), so a key problem never costs you the scan. With `--no-scan` or
 `--key-stdout`, the key is the whole point of the run, so `init` exits `2` with
-the reason and prints nothing on stdout. When your team has reached its key
+the reason. With `--key-stdout`, stdout stays empty, so a pipe into a secret
+store never receives an empty key. When your team has reached its key
 limit, an admin of your team must free a key or raise the limit; revoking one of
 your own unused keys also frees a slot.
 

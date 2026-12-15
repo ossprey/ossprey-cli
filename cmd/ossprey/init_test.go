@@ -406,3 +406,17 @@ func TestPrintKeyIsCLIFirst(t *testing.T) {
 		t.Errorf("output sends the user to the dashboard:\n%s", got)
 	}
 }
+
+// Key metadata is printed as it came over the wire, so it goes through
+// apitext; a key with no usable id points at `keys list` instead of a command.
+func TestPrintKeySanitisesMetadata(t *testing.T) {
+	var out strings.Builder
+	printKeyTo(&out, &client.APIKey{Name: "ci\nx", Key: "ospy_secret", Expiry: "2027\n\x1b[2Jforged"})
+	got := out.String()
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "2027\n") {
+		t.Errorf("metadata reached the terminal unsanitised:\n%q", got)
+	}
+	if !strings.Contains(got, "ossprey keys list") || strings.Contains(got, "ossprey keys revoke  ") {
+		t.Errorf("no-id key should point at keys list:\n%s", got)
+	}
+}

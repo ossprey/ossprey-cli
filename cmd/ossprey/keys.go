@@ -115,13 +115,18 @@ func printKeys(out io.Writer, keys []client.APIKey, now time.Time) {
 }
 
 // keyStatus says whether a key still works: inactive (revoked or disabled),
-// expired, or active.
+// expired, active, or unknown when the service's answer does not say.
 func keyStatus(k client.APIKey, now time.Time) string {
 	if k.Active != nil && !*k.Active {
 		return "inactive"
 	}
-	if t, err := time.Parse(time.RFC3339, k.Expiry); err == nil && !t.After(now) {
+	t, err := time.Parse(time.RFC3339, k.Expiry)
+	switch {
+	case err == nil && !t.After(now):
 		return "expired"
+	case err != nil || k.Active == nil:
+		// Never claim a key works when the service did not say so.
+		return "unknown"
 	}
 	return "active"
 }

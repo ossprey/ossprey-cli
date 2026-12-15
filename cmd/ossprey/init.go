@@ -147,8 +147,7 @@ key name.`,
 			if key != nil {
 				if keyStdout {
 					fmt.Fprintln(cmd.OutOrStdout(), key.Key)
-					fmt.Fprintf(logOut, "Created API key %q (id %s, expires %s); written to stdout.\n",
-						key.Name, apitext.OneLine(key.ID), key.Expiry)
+					fmt.Fprintf(logOut, "Created API key %s; written to stdout.\n", describeKey(key))
 					fmt.Fprintln(logOut, "It cannot be retrieved later — the API stores only a hash.")
 				} else {
 					printKeyTo(logOut, key)
@@ -401,8 +400,7 @@ func keyValue(key *client.APIKey) string {
 // The guidance stays CI-agnostic: init doesn't know or care whether the key is
 // destined for GitHub Actions, GitLab, Jenkins or a shell profile.
 func printKeyTo(out io.Writer, key *client.APIKey) {
-	id := apitext.OneLine(key.ID)
-	fmt.Fprintf(out, "Created API key %q (id %s, expires %s).\n", key.Name, id, key.Expiry)
+	fmt.Fprintf(out, "Created API key %s.\n", describeKey(key))
 	// Not a stylistic warning: the API stores only an HMAC of the key, so this
 	// really is the only time the plaintext exists anywhere.
 	fmt.Fprintln(out, "This is the only time it is shown — it cannot be retrieved later:")
@@ -414,8 +412,23 @@ func printKeyTo(out io.Writer, key *client.APIKey) {
 	fmt.Fprintln(out, "\nTreat it like a password. It stays in your terminal scrollback, so clear it")
 	fmt.Fprintln(out, "when you're done, and don't pipe this command's output to a file or CI log.")
 	fmt.Fprintln(out, "Lost it? Create another with `ossprey init --no-scan`, check it works, then revoke")
-	fmt.Fprintf(out, "this one with `ossprey keys revoke %s`. `ossprey keys list` shows all your keys.\n", id)
+	if key.ID != "" {
+		fmt.Fprintf(out, "this one with `ossprey keys revoke %s`. `ossprey keys list` shows all your keys.\n", key.ID)
+	} else {
+		fmt.Fprintln(out, "this one with `ossprey keys revoke <id>`; `ossprey keys list` shows its id.")
+	}
 	fmt.Fprintln(out)
+}
+
+// describeKey names a created key for the terminal: its name, id and expiry
+// came over the wire, so each is made safe to print. The client only keeps an
+// id that is safe to paste into a command.
+func describeKey(key *client.APIKey) string {
+	d := fmt.Sprintf("%q (", apitext.OneLine(key.Name))
+	if key.ID != "" {
+		d += "id " + key.ID + ", "
+	}
+	return d + "expires " + apitext.OneLine(key.Expiry) + ")"
 }
 
 // printNextStepsTo points at what init deliberately does not do for the user:

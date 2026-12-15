@@ -208,3 +208,78 @@ func TestIsRefusal(t *testing.T) {
 		})
 	}
 }
+
+// A monitor id is the whole credential; a service message that echoes it must
+// not print it.
+func TestRefusalRedactsTheMonitorID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"refused for `+r.URL.Path+`","code":"forbidden"}`)
+	}))
+	defer srv.Close()
+	c, err := NewIngest(srv.URL, testIngestToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Submit(context.Background(), ossbom.MiniBOM{})
+	if RefusalOf(err) != RefusalRole {
+		t.Fatalf("err = %v, want a role refusal", err)
+	}
+	if strings.Contains(err.Error(), testIngestToken) {
+		t.Errorf("monitor id leaked: %v", err)
+	}
+}
+
+// The created key is printed, piped into secret stores and suggested in a
+// revoke command, so a response that could forge output is refused.
+func TestCreateAPIKeyRejectsAHostileResponse(t *testing.T) {
+	for name, body := range map[string]string{
+		"key with a newline": `{"id":"k1","api_key":"ospy_a\nrm -rf ~","name":"n"}`,
+		"key with an escape": `{"id":"k1","api_key":"ospy_\u001b[2J","name":"n"}`,
+		"key with a space":   `{"id":"k1","api_key":"ospy_a b","name":"n"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			if key, err := mustNewBearer(t, srv.URL, "jwt").CreateAPIKey(context.Background(), "n", time.Now().Add(time.Hour)); err == nil {
+				t.Errorf("accepted %+v", key)
+			}
+		})
+	}
+}
+
+// An id that is not a plain id is dropped rather than suggested in a command.
+func TestCreateAPIKeyDropsAnUnsafeID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"id":"k1; rm -rf ~","api_key":"ospy_ok","name":"n"}`)
+	}))
+	defer srv.Close()
+	key, err := mustNewBearer(t, srv.URL, "jwt").CreateAPIKey(context.Background(), "n", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.ID != "" {
+		t.Errorf("unsafe id kept: %q", key.ID)
+	}
+}
+
+func TestValidKeyID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"3f2b6c1e-9a4d-4e57-8b1a-2c3d4e5f6a7b": true,
+		"key_1":                                true,
+		"":                                     false,
+		".":                                    false,
+		"..":                                   false,
+		"a/b":                                  false,
+		"a b":                                  false,
+		strings.Repeat("a", 129):               false,
+	} {
+		if got := ValidKeyID(id); got != want {
+			t.Errorf("ValidKeyID(%q) = %v, want %v", id, got, want)
+		}
+	}
+}

@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
+	"regexp"
 	"time"
 )
 
@@ -26,6 +26,32 @@ type APIKey struct {
 	Active *bool `json:"-"`
 	// LastUsed is "" when the key has never been used.
 	LastUsed string `json:"-"`
+}
+
+// keyIDPattern is the shape of a key id: the service issues UUIDs, and
+// anything outside this set could retarget a request (a dot segment, a slash)
+// or forge output where the id is printed.
+var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// ValidKeyID reports whether id is safe to put in a request path and in a
+// suggested command.
+func ValidKeyID(id string) bool {
+	return keyIDPattern.MatchString(id)
+}
+
+// validKeyValue reports whether a created key's secret is a single printable
+// token: it is printed, piped into secret stores and pasted into CI, so a
+// response that could forge output or smuggle a second line is refused.
+func validKeyValue(k string) bool {
+	if k == "" || len(k) > 512 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] <= ' ' || k[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // errKeysNeedLogin: the key endpoints live on the dashboard mount, and an API
@@ -63,6 +89,14 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 	if key.Key == "" {
 		return nil, errors.New("api key response missing key")
 	}
+	if !validKeyValue(key.Key) {
+		return nil, errors.New("api key response held a malformed key; nothing was printed")
+	}
+	if !ValidKeyID(key.ID) {
+		// The key is still good; only the id is not safe to print in a
+		// command, so the caller falls back to pointing at `keys list`.
+		key.ID = ""
+	}
 	return &key, nil
 }
 
@@ -81,13 +115,17 @@ func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	// Decoded loosely: a field of an unexpected type must not cost the user
 	// the ids they need to revoke a key.
 	var out struct {
-		Keys []map[string]json.RawMessage `json:"keys"`
+		Keys *[]map[string]json.RawMessage `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, fmt.Errorf("decode api key list: %w", err)
 	}
-	keys := make([]APIKey, 0, len(out.Keys))
-	for _, raw := range out.Keys {
+	// A response with no list is not "you have no keys".
+	if out.Keys == nil {
+		return nil, errors.New("decode api key list: the response held no key list")
+	}
+	keys := make([]APIKey, 0, len(*out.Keys))
+	for _, raw := range *out.Keys {
 		k := APIKey{
 			ID:       rawString(raw["id"]),
 			Name:     rawString(raw["name"]),
@@ -99,9 +137,12 @@ func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 		if json.Unmarshal(raw["active"], &active) == nil {
 			k.Active = &active
 		}
-		if k.ID != "" {
-			keys = append(keys, k)
+		// Every key the user has must be listable and revocable, so a key
+		// whose id cannot be used fails the list rather than vanishing from it.
+		if !ValidKeyID(k.ID) {
+			return nil, errors.New("decode api key list: a key had a missing or malformed id")
 		}
+		keys = append(keys, k)
 	}
 	return keys, nil
 }
@@ -111,8 +152,8 @@ func (c *Client) DeleteAPIKey(ctx context.Context, id string) error {
 	if c.BearerToken == "" {
 		return errKeysNeedLogin
 	}
-	if strings.TrimSpace(id) == "" {
-		return errors.New("an API key id is required (`ossprey keys list` shows them)")
+	if !ValidKeyID(id) {
+		return errors.New("that is not an API key id; `ossprey keys list` shows your keys and their ids")
 	}
 	status, body, err := c.keysRequest(ctx, http.MethodDelete, id, nil)
 	if err != nil {
@@ -142,7 +183,12 @@ func (c *Client) keysRequest(ctx context.Context, method, id string, body io.Rea
 		req.Header.Set("Content-Type", "application/json")
 	}
 	c.authenticate(req)
-	resp, err := c.HTTP.Do(req)
+	// A redirect is never an answer here: following one turned a DELETE into
+	// a GET of the list, whose 200 read as a successful revocation. The 3xx
+	// comes back as itself and is reported as an error.
+	hc := *c.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
