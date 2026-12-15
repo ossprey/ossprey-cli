@@ -413,9 +413,9 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		case status == http.StatusTooManyRequests:
 			return 0, nil, errors.New("rate limit exceeded")
 		case retryable(status):
-			lastErr = fmt.Errorf("submit failed (status %d): %s", status, truncate(string(respBody), 500))
+			lastErr = fmt.Errorf("submit failed (status %d): %s", status, c.bodyText(respBody))
 		default:
-			return 0, nil, fmt.Errorf("submit failed (status %d): %s", status, truncate(string(respBody), 500))
+			return 0, nil, fmt.Errorf("submit failed (status %d): %s", status, c.bodyText(respBody))
 		}
 	}
 
@@ -537,7 +537,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		}
 
 		if status != http.StatusOK && status != http.StatusAccepted {
-			err := fmt.Errorf("status poll failed (%d): %s", status, truncate(string(body), 500))
+			err := fmt.Errorf("status poll failed (%d): %s", status, c.bodyText(body))
 			if !retryable(status) {
 				return nil, "", err
 			}
@@ -561,13 +561,13 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 			}
 			return sr.Output, sr.FailingSeverityFloor, nil
 		case "SKIPPED":
-			msg := sr.Message
+			msg := c.apiText(sr.Message)
 			if msg == "" {
 				msg = skipMessage(sr.Output)
 			}
-			return nil, "", &ErrSkipped{Message: msg, ResetAt: sr.ResetAt}
+			return nil, "", &ErrSkipped{Message: msg, ResetAt: c.apiText(sr.ResetAt)}
 		case "FAILED":
-			msg := sr.Message
+			msg := c.apiText(sr.Message)
 			if msg == "" {
 				msg = "Scan failed"
 			}

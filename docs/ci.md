@@ -3,8 +3,8 @@
 Running Ossprey in a pipeline: keys, a complete GitHub Actions workflow, and
 the two env vars for a staged rollout.
 
-Get a key with [`ossprey init`](init.md) (or from the
-dashboard), store it as a secret, and add a scan step. The CLI exits non-zero on
+Get a key with [`ossprey init --no-scan`](init.md), store it as a secret, and
+add a scan step. The CLI exits non-zero on
 a malware verdict, which fails the build.
 
 ## GitHub Actions
@@ -84,8 +84,8 @@ CI those variables are unset and nothing is sent.
 
 A submission made with a [monitor id](passive-monitoring.md#monitor--passive-with-no-credential-at-all)
 takes a different route (the ingest endpoint) and may be attributed to the
-monitor rather than to the repository, so confirm what you see in the dashboard
-before relying on repository grouping for a monitor-based rollout.
+monitor rather than to the repository, so check with whoever on your team uses
+the dashboard before relying on repository grouping for a monitor-based rollout.
 
 Two env vars help while rolling Ossprey out across a CI estate, and both work
 for `ossprey scan` and the package-manager forwarders/shims alike:

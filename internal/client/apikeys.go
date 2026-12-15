@@ -133,9 +133,10 @@ func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 			Expiry:   rawString(raw["expiry"]),
 			LastUsed: rawString(raw["last_used"]),
 		}
-		var active bool
+		// A pointer, so null stays unknown rather than reading as false.
+		var active *bool
 		if json.Unmarshal(raw["active"], &active) == nil {
-			k.Active = &active
+			k.Active = active
 		}
 		// Every key the user has must be listable and revocable, so a key
 		// whose id cannot be used fails the list rather than vanishing from it.
@@ -168,12 +169,17 @@ func (c *Client) DeleteAPIKey(ctx context.Context, id string) error {
 // keysRequest sends one request to /dashboard/v1/api-keys[/<id>]. The id is
 // escaped as a single path segment, so it can never retarget the request.
 func (c *Client) keysRequest(ctx context.Context, method, id string, body io.Reader) (int, []byte, error) {
-	endpoint, err := url.JoinPath(c.BaseURL, "/dashboard/v1", "api-keys")
+	// The id joins the path, never the serialised URL: appended to a base
+	// URL carrying a query or fragment it would vanish into that, and the
+	// DELETE would hit the collection. ValidKeyID has already confined it to
+	// one plain segment.
+	elems := []string{"/dashboard/v1", "api-keys"}
+	if id != "" {
+		elems = append(elems, id)
+	}
+	endpoint, err := url.JoinPath(c.BaseURL, elems...)
 	if err != nil {
 		return 0, nil, fmt.Errorf("build url: %w", err)
-	}
-	if id != "" {
-		endpoint += "/" + url.PathEscape(id)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {

@@ -83,3 +83,29 @@ func TestPrecommitMalwareBeatsALaterFailure(t *testing.T) {
 		})
 	}
 }
+
+// Packages an earlier batch answered as unavailable still follow the policy
+// when a later batch fails: an opted-in block is not undone by the failure.
+// A refusal with nothing answered stays fail-open.
+func TestPrecommitEarlierUnavailableFollowsThePolicyAfterAFailure(t *testing.T) {
+	refusal := &client.APIError{StatusCode: 403, Code: client.CodeForbidden, Message: "You do not have permission to do that."}
+	for _, tc := range []struct {
+		policy string
+		code   int
+	}{{"block", 2}, {"warn", 0}} {
+		t.Run(tc.policy, func(t *testing.T) {
+			t.Setenv("OSSPREY_ON_UNAVAILABLE", tc.policy)
+			stubPrecommit(t, twoStagedPackages(),
+				func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+					return client.MalwareCheck{Unavailable: railsUnavailable}, refusal
+				})
+			var out bytes.Buffer
+			if code := runPrecommit(context.Background(), "https://api.test", "key", "", false, &out); code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.code, out.String())
+			}
+			if got := out.String(); !strings.Contains(got, "refused") || !strings.Contains(got, "rails@7.1.0") {
+				t.Errorf("output should name the refusal and the unchecked package:\n%s", got)
+			}
+		})
+	}
+}

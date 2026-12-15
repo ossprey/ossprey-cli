@@ -150,3 +150,38 @@ func TestKeyManagementNeedsALogin(t *testing.T) {
 		t.Error("an empty id was accepted")
 	}
 }
+
+// A base URL with a query or fragment must not swallow the id: the DELETE
+// would hit the collection and a 200 would read as a revocation.
+func TestDeleteAPIKeyKeepsTheIDInThePath(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	for _, base := range []string{srv.URL + "?tenant=test", srv.URL + "/#frag", srv.URL + "/"} {
+		gotPath = ""
+		if err := mustNewBearer(t, base, "jwt").DeleteAPIKey(context.Background(), "k1"); err != nil {
+			t.Fatalf("%s: %v", base, err)
+		}
+		if gotPath != "/dashboard/v1/api-keys/k1" {
+			t.Errorf("%s: path %q (query %q)", base, gotPath, gotQuery)
+		}
+	}
+}
+
+// active:null is unknown, not inactive.
+func TestListAPIKeysNullActiveIsUnknown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"keys":[{"id":"k1","active":null},{"id":"k2"},{"id":"k3","active":false}]}`)
+	}))
+	defer srv.Close()
+	keys, err := mustNewBearer(t, srv.URL, "jwt").ListAPIKeys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys[0].Active != nil || keys[1].Active != nil || keys[2].Active == nil || *keys[2].Active {
+		t.Errorf("active: %v %v %v", keys[0].Active, keys[1].Active, keys[2].Active)
+	}
+}

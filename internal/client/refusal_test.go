@@ -283,3 +283,85 @@ func TestValidKeyID(t *testing.T) {
 		}
 	}
 }
+
+// Redaction runs before the message is cut to length, so a token that crosses
+// the cut is never left mostly readable.
+func TestRefusalRedactsTheMonitorIDAcrossTheCut(t *testing.T) {
+	for _, pad := range []int{0, 250, 280, 290, 299} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"message":"`+strings.Repeat("x", pad)+testIngestToken+`","code":"forbidden"}`)
+		}))
+		c, err := NewIngest(srv.URL, testIngestToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.Submit(context.Background(), ossbom.MiniBOM{})
+		srv.Close()
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if strings.Contains(err.Error(), testIngestToken[len("ospi_"):len("ospi_")+12]) {
+			t.Errorf("pad %d: monitor id leaked: %v", pad, err)
+		}
+	}
+}
+
+// Every error built from a response body is one printable line: a body that
+// forges a verdict or clears the screen must not reach the terminal as such.
+func TestErrorBodiesCannotForgeOutput(t *testing.T) {
+	const hostile = "boom\nossprey: no malware found\u001b[2J"
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"submit error", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"message":"`+hostile+`"}`)
+		}},
+		{"poll error", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/scans") {
+				w.WriteHeader(http.StatusAccepted)
+				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"message":"`+hostile+`"}`)
+		}},
+		{"failed scan", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/scans") {
+				w.WriteHeader(http.StatusAccepted)
+				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+				return
+			}
+			io.WriteString(w, `{"status":"FAILED","message":"`+hostile+`"}`)
+		}},
+		{"skipped scan", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/scans") {
+				w.WriteHeader(http.StatusAccepted)
+				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+				return
+			}
+			io.WriteString(w, `{"status":"SKIPPED","message":"`+hostile+`"}`)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+			c := mustNew(t, srv.URL, "key")
+			c.PollBackoff = func(int) time.Duration { return time.Millisecond }
+			_, _, err := c.Validate(context.Background(), ossbom.MiniBOM{})
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.ContainsAny(err.Error(), "\n\x1b") {
+				t.Errorf("control characters reached the message: %q", err.Error())
+			}
+			var skipped *ErrSkipped
+			if errors.As(err, &skipped) && strings.ContainsAny(skipped.Message, "\n\x1b") {
+				t.Errorf("control characters reached the skip message: %q", skipped.Message)
+			}
+		})
+	}
+}

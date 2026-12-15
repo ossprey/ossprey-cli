@@ -163,14 +163,31 @@ func (c *Client) credential() string {
 // apiError decodes a non-2xx response into an *APIError for this client's
 // credential.
 func (c *Client) apiError(status int, body []byte) *APIError {
-	code, msg := decodeErrorBody(body)
-	if c.IngestToken != "" {
-		// The monitor id is the whole credential and travels in the path; a
-		// message that echoes the path must not print it.
-		msg = strings.ReplaceAll(msg, c.IngestToken, monitor.Redact(c.IngestToken))
-		code = strings.ReplaceAll(code, c.IngestToken, monitor.Redact(c.IngestToken))
-	}
+	code, msg := decodeErrorBody(body, c.scrub)
 	return &APIError{StatusCode: status, Code: code, Message: msg, credential: c.credential()}
+}
+
+// scrub removes the monitor id from text the service sent back. The id is the
+// whole credential and travels in the path, so a message that echoes the path
+// must not print it. It runs before any normalising or cutting to length, so
+// a token that crosses the cut is never left mostly readable.
+func (c *Client) scrub(s string) string {
+	if c.IngestToken == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.IngestToken, monitor.Redact(c.IngestToken))
+}
+
+// bodyText is a response body made safe to print in an error: scrubbed,
+// decoded from the error envelope where there is one, on one line.
+func (c *Client) bodyText(body []byte) string {
+	_, msg := decodeErrorBody(body, c.scrub)
+	return msg
+}
+
+// apiText is one API-supplied string made safe to print.
+func (c *Client) apiText(s string) string {
+	return truncate(apitext.OneLine(c.scrub(s)), 300)
 }
 
 // authError turns a 401/403 into something a user can act on. The raw body is
@@ -183,27 +200,27 @@ func (c *Client) authError(status int, body []byte) error {
 // decodeErrorBody reads the service's error envelope
 // ({"status":"FAILED","error":...,"message":...,"code":...}), falling back to
 // the raw body for the message. Both come back safe to print.
-func decodeErrorBody(body []byte) (code, msg string) {
+func decodeErrorBody(body []byte, scrub func(string) string) (code, msg string) {
 	var envelope struct {
 		Message string `json:"message"`
 		Error   string `json:"error"`
 		Code    string `json:"code"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return "", truncate(apitext.OneLine(string(body)), 300)
+		return "", truncate(apitext.OneLine(scrub(string(body))), 300)
 	}
-	code = truncate(apitext.OneLine(envelope.Code), 64)
+	code = truncate(apitext.OneLine(scrub(envelope.Code)), 64)
 	msg = or(envelope.Message, envelope.Error)
 	if msg == "" && code == "" {
 		msg = string(body)
 	}
-	return code, truncate(apitext.OneLine(msg), 300)
+	return code, truncate(apitext.OneLine(scrub(msg)), 300)
 }
 
 // apiErrorMessage extracts the user-facing message from an API error envelope,
-// falling back to the raw body.
+// falling back to the raw body, safe to print.
 func apiErrorMessage(body []byte) string {
-	_, msg := decodeErrorBody(body)
+	_, msg := decodeErrorBody(body, func(s string) string { return s })
 	return msg
 }
 

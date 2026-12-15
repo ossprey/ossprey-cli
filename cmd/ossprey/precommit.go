@@ -214,7 +214,7 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 		// and calling it "unavailable" would hide that it will not recover
 		// on its own.
 		refused := client.RefusalOf(err) != client.RefusalNone
-		if len(res.Malicious) == 0 {
+		if len(res.Malicious) == 0 && len(res.Unavailable) == 0 {
 			if refused {
 				fmt.Fprintf(w, "ossprey: warning: Ossprey refused the malware check, so this commit was not checked: %v; allowing commit\n", err)
 			} else {
@@ -222,9 +222,14 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 			}
 			return 0
 		}
-		// Malware an earlier batch confirmed still blocks below; the
-		// failure only means the rest of the packages were not checked.
-		fmt.Fprintf(w, "ossprey: warning: some staged packages were not checked (%v)\n", err)
+		// What earlier batches answered still counts below: malware blocks,
+		// and unavailable packages follow their policy. The failure only
+		// means the rest of the packages were not checked.
+		how := "the malware check failed"
+		if refused {
+			how = "Ossprey refused the malware check"
+		}
+		fmt.Fprintf(w, "ossprey: warning: %s part way, so some staged packages were not checked: %v\n", how, err)
 	}
 	hits := res.Malicious
 	// A hit below the floor is reported without blocking; at the default floor,

@@ -86,6 +86,9 @@ ossprey init --key-expiry 720h           # 30 days instead of the default year
 # GitHub — gh reads the secret value from stdin
 ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
 
+# The same, storing the key only if init succeeded
+KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
+
 # Into a shell variable (progress output goes to stderr, so discard it)
 KEY=$(ossprey init --key-stdout 2>/dev/null)
 ```
@@ -94,8 +97,12 @@ KEY=$(ossprey init --key-stdout 2>/dev/null)
 does — if yours doesn't, use command substitution, which strips it for you:
 
 ```sh
-some-tool set-secret OSSPREY_API_KEY "$(ossprey init --key-stdout 2>/dev/null)"
+KEY=$(ossprey init --key-stdout 2>/dev/null) && some-tool set-secret OSSPREY_API_KEY "$KEY"
 ```
+
+Check the exit status before using the key, as above: when key creation fails
+`init` exits `2` and prints nothing on stdout, but a pipe or a bare
+`"$(...)"` would still hand the next command an empty value.
 
 **Just authenticate**
 
@@ -146,8 +153,8 @@ If key creation fails, what happens depends on what you asked for. When a scan
 may still follow, `init` warns and runs the scan anyway (falling back to your
 login), so a key problem never costs you the scan. With `--no-scan` or
 `--key-stdout`, the key is the whole point of the run, so `init` exits `2` with
-the reason. With `--key-stdout`, stdout stays empty, so a pipe into a secret
-store never receives an empty key. When your team has reached its key
+the reason. With `--key-stdout`, stdout stays empty; check the exit status
+before storing what it printed (see the examples above). When your team has reached its key
 limit, an admin of your team must free a key or raise the limit; revoking one of
 your own unused keys also frees a slot.
 
