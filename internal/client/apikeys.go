@@ -34,10 +34,11 @@ type APIKey struct {
 // keyIDPattern is the shape of a key id: the service issues UUIDs, and
 // anything outside this set could retarget a request (a dot segment, a slash)
 // or forge output where the id is printed.
-var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 // ValidKeyID reports whether id is safe to put in a request path and in a
-// suggested command. A key or monitor secret (ospy_..., ospi_...) matches the
+// suggested command. It never starts with a hyphen, which a command would read
+// as a flag. A key or monitor secret (ospy_..., ospi_...) matches the
 // character set but is never an id, and must not land in a URL or a message.
 func ValidKeyID(id string) bool {
 	if p := strings.ToLower(id); strings.HasPrefix(p, "ospy_") || strings.HasPrefix(p, "ospi_") {
@@ -143,7 +144,7 @@ func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 		// value is unknown, so nobody revokes a key in use on our say-so.
 		switch v := raw["last_used"]; {
 		case string(v) == "null":
-		case rawString(v) != "":
+		case validTimestamp(rawString(v)):
 			k.LastUsed = rawString(v)
 		default:
 			k.LastUsedUnknown = true
@@ -216,9 +217,20 @@ func (c *Client) keysRequest(ctx context.Context, method, id string, body io.Rea
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
+		if resp.StatusCode >= 300 {
+			// A refusal whose envelope arrived before the connection broke
+			// is still an answer: classify what did arrive.
+			return resp.StatusCode, respBody, nil
+		}
 		return resp.StatusCode, nil, fmt.Errorf("read response: %w", err)
 	}
 	return resp.StatusCode, respBody, nil
+}
+
+// validTimestamp reports whether s is an RFC 3339 time, as the service sends.
+func validTimestamp(s string) bool {
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
 }
 
 // rawString returns a JSON string value, or "" for null, a missing field or

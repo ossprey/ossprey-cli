@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -282,6 +283,8 @@ func TestValidKeyID(t *testing.T) {
 		"ospy_" + strings.Repeat("ab", 32):     false,
 		"OSPI_" + strings.Repeat("ab", 32):     false,
 		strings.Repeat("a", 129):               false,
+		"--help":                               false,
+		"-k":                                   false,
 	} {
 		if got := ValidKeyID(id); got != want {
 			t.Errorf("ValidKeyID(%q) = %v, want %v", id, got, want)
@@ -488,5 +491,71 @@ func TestRefusalMessageCutStaysValidUTF8(t *testing.T) {
 	err := mustNew(t, srv.URL, "key-12345678").Submit(context.Background(), ossbom.MiniBOM{})
 	if err == nil || !utf8.ValidString(err.Error()) {
 		t.Errorf("invalid UTF-8: %q", err)
+	}
+}
+
+// A failed scan is a 400 whose detail is in error_message, and a conflict
+// carries a code: both reach the user, sanitised.
+func TestErrorBodiesKeepTheDetail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   []string
+	}{
+		"failed scan": {400, `{"status":"FAILED","error":"Failed to process job","message":"Failed to process job","error_message":"The registry timed out; retry the scan."}`,
+			[]string{"Failed to process job", "The registry timed out; retry the scan."}},
+		"coded conflict": {409, `{"message":"The organisation changed while this request was in flight. Please try again.","code":"retry"}`,
+			[]string{"retry", "Please try again"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/scans") {
+					w.WriteHeader(http.StatusAccepted)
+					io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+					return
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			c := mustNew(t, srv.URL, "key-12345678")
+			c.PollBackoff = func(int) time.Duration { return time.Millisecond }
+			_, _, err := c.Validate(context.Background(), ossbom.MiniBOM{})
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// A refusal whose body arrived in full but whose connection then broke keeps
+// its code: a role refusal must not turn into "sign in again".
+func TestTruncatedRefusalKeepsItsCode(t *testing.T) {
+	const body = `{"message":"You do not have permission to do that.","code":"forbidden"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)+50))
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	for name, run := range map[string]func(*Client) error{
+		"submit": func(c *Client) error { return c.Submit(context.Background(), ossbom.MiniBOM{}) },
+		"create key": func(c *Client) error {
+			_, err := c.CreateAPIKey(context.Background(), "n", time.Now().Add(time.Hour))
+			return err
+		},
+		"revoke key": func(c *Client) error { return c.DeleteAPIKey(context.Background(), "k1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run(mustNewBearer(t, srv.URL, "jwt-123456789"))
+			if RefusalOf(err) != RefusalRole {
+				t.Errorf("err = %v, want a role refusal", err)
+			}
+		})
 	}
 }

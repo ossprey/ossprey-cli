@@ -195,7 +195,7 @@ func TestListAPIKeysNullActiveIsUnknown(t *testing.T) {
 // value is unknown, so nobody revokes a key in use on our say-so.
 func TestListAPIKeysLastUsed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"keys":[{"id":"k1","last_used":null},{"id":"k2"},{"id":"k3","last_used":17},{"id":"k4","last_used":"2026-12-01T00:00:00Z"}]}`)
+		io.WriteString(w, `{"keys":[{"id":"k1","last_used":null},{"id":"k2"},{"id":"k3","last_used":17},{"id":"k4","last_used":"2026-12-01T00:00:00Z"},{"id":"k5","last_used":"never"}]}`)
 	}))
 	defer srv.Close()
 	keys, err := mustNewBearer(t, srv.URL, "jwt").ListAPIKeys(context.Background())
@@ -205,7 +205,7 @@ func TestListAPIKeysLastUsed(t *testing.T) {
 	for i, want := range []struct {
 		used    string
 		unknown bool
-	}{{"", false}, {"", true}, {"", true}, {"2026-12-01T00:00:00Z", false}} {
+	}{{"", false}, {"", true}, {"", true}, {"2026-12-01T00:00:00Z", false}, {"", true}} {
 		if keys[i].LastUsed != want.used || keys[i].LastUsedUnknown != want.unknown {
 			t.Errorf("key %d: LastUsed %q unknown %v, want %q %v", i, keys[i].LastUsed, keys[i].LastUsedUnknown, want.used, want.unknown)
 		}

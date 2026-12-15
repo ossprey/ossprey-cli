@@ -201,7 +201,10 @@ func (c *Client) scrub(s string) string {
 // bodyText is a response body made safe to print in an error: scrubbed,
 // decoded from the error envelope where there is one, on one line.
 func (c *Client) bodyText(body []byte) string {
-	_, msg := decodeErrorBody(body, c.scrub)
+	code, msg := decodeErrorBody(body, c.scrub)
+	if code != "" {
+		return code + ": " + msg
+	}
 	return msg
 }
 
@@ -225,12 +228,18 @@ func decodeErrorBody(body []byte, scrub func(string) string) (code, msg string) 
 		Message string `json:"message"`
 		Error   string `json:"error"`
 		Code    string `json:"code"`
+		// The detail behind a generic message: a failed scan answers
+		// "Failed to process job" with the reason here.
+		Detail string `json:"error_message"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", truncate(apitext.OneLine(scrub(string(body))), 300)
 	}
 	code = truncate(apitext.OneLine(scrub(envelope.Code)), 64)
 	msg = or(envelope.Message, envelope.Error)
+	if envelope.Detail != "" && envelope.Detail != msg {
+		msg = strings.TrimSpace(strings.TrimSuffix(msg, ".") + ": " + envelope.Detail)
+	}
 	if msg == "" && code == "" {
 		msg = string(body)
 	}

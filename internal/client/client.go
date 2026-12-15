@@ -439,7 +439,9 @@ func (c *Client) doSubmit(req *http.Request) (int, []byte, error) {
 		// The status is returned alongside the error: it is the one thing that
 		// did arrive, and a 401 whose body failed to read is still a rejected
 		// credential, not a blip to retry.
-		return resp.StatusCode, nil, fmt.Errorf("submit: read response: %w", c.redact(err))
+		// What did arrive comes back too, so a refusal whose envelope arrived
+		// before the connection broke keeps its code.
+		return resp.StatusCode, body, fmt.Errorf("submit: read response: %w", c.redact(err))
 	}
 	return resp.StatusCode, body, nil
 }
@@ -455,7 +457,7 @@ func (c *Client) doPoll(req *http.Request) (int, []byte, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("poll status: read response: %w", c.redact(err))
+		return resp.StatusCode, body, fmt.Errorf("poll status: read response: %w", c.redact(err))
 	}
 	return resp.StatusCode, body, nil
 }
