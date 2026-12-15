@@ -253,7 +253,7 @@ and revoke their own API keys, but cannot open the dashboard.
 
 `ossprey keys list` shows the API keys you created (id, name, dates and whether
 each still works). Key values are never shown again after creation.
-`ossprey keys revoke <id>` revokes one; anything still using it is refused from
+`ossprey keys revoke <id or name>` revokes one; anything still using it is refused from
 its next request. Both use your `ossprey login`, since an API key cannot manage
 API keys, and take `--url` (or `OSSPREY_API_URL`) like the other commands.
 

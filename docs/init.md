@@ -131,7 +131,7 @@ if you aren't already logged in.
 
 **The key is shown once and cannot be recovered** — the API stores only an
 HMAC hash of it, so neither the dashboard nor the CLI can show it again. If you
-lose it, create another and revoke the old one with `ossprey keys revoke <id>`.
+lose it, create another and revoke the old one with `ossprey keys revoke <id or name>`.
 
 For scripted setup, `--key-stdout` prints only the key on stdout (all progress
 output goes to stderr), so you can pipe it straight into a secret store without
@@ -144,7 +144,7 @@ KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_A
 **Re-running creates another key.** Keys are shown only once, so the usual reason
 to re-run is that you didn't save the last one — that's the intended path. But
 your team has a key limit, so if you re-run often, pass `--no-key` or revoke the
-unused keys (`ossprey keys list`, then `ossprey keys revoke <id>`).
+unused keys (`ossprey keys list`, then `ossprey keys revoke <id or name>`).
 
 If key creation fails, what happens depends on what you asked for. When a scan
 may still follow, `init` warns and runs the scan anyway (falling back to your
@@ -157,7 +157,7 @@ your own unused keys also frees a slot.
 
 To replace a key that is about to expire, run `ossprey init --no-scan`, put the
 new key wherever the old one is used and check it works, then revoke the old one
-with `ossprey keys revoke <id>`.
+with `ossprey keys revoke <id or name>`.
 
 Flags:
 

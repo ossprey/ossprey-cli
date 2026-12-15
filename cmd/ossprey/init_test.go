@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,7 +33,7 @@ func TestCreateCIKey_RetriesOnNameCollision(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", "", time.Hour)
 	if key == nil || err != nil {
 		t.Fatalf("want a key after retry, got %v, %v", key, err)
 	}
@@ -58,7 +59,7 @@ func TestCreateCIKey_ExplicitNameNotRetried(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	if key, err := createCIKey(context.Background(), ts.URL, "jwt", "my-key", time.Hour); key != nil || err == nil {
+	if key, err := createCIKey(context.Background(), ts.URL, "jwt", "my-key", "", time.Hour); key != nil || err == nil {
 		t.Fatalf("want no key and an error on conflict, got %+v, %v", key, err)
 	}
 	if calls != 1 {
@@ -75,7 +76,7 @@ func TestCreateCIKey_ServerErrorIsNonFatal(t *testing.T) {
 
 	// Returns the error rather than panicking or exiting: init decides whether
 	// to carry on to the scan without a key.
-	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	key, err := createCIKey(context.Background(), ts.URL, "jwt", "", "", time.Hour)
 	if key != nil || err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("want no key and the service's reason on 500, got %+v, %v", key, err)
 	}
@@ -94,7 +95,7 @@ func TestCreateCIKey_SendsExpiryAndBearer(t *testing.T) {
 	defer ts.Close()
 
 	before := time.Now().Add(48 * time.Hour)
-	if key, err := createCIKey(context.Background(), ts.URL, "jwt-token", "", 48*time.Hour); key == nil {
+	if key, err := createCIKey(context.Background(), ts.URL, "jwt-token", "", "", 48*time.Hour); key == nil {
 		t.Fatalf("want a key, got nil (%v)", err)
 	}
 	if gotAuth != "Bearer jwt-token" {
@@ -256,22 +257,55 @@ func TestInitCmd_Flags(t *testing.T) {
 }
 
 func TestGenerateKeyName(t *testing.T) {
-	seen := map[string]bool{}
-	for i := 0; i < 10; i++ {
-		name := generateKeyName()
-		if len(name) > 20 {
-			t.Errorf("name %q longer than the API's 20-char limit", name)
+	for _, owner := range []string{"", "tom", "abcdefgh"} {
+		seen := map[string]bool{}
+		for i := 0; i < 10; i++ {
+			name := generateKeyName(owner)
+			if len(name) > 20 {
+				t.Errorf("name %q longer than the API's 20-char limit", name)
+			}
+			if strings.ContainsAny(name, " \t\n") {
+				t.Errorf("name %q contains whitespace, which the API rejects", name)
+			}
+			want := "ci-"
+			if owner != "" {
+				want += owner + "-"
+			}
+			if !strings.HasPrefix(name, want) {
+				t.Errorf("name %q missing %q prefix", name, want)
+			}
+			if seen[name] {
+				t.Errorf("duplicate name %q", name)
+			}
+			seen[name] = true
 		}
-		if strings.ContainsAny(name, " \t\n") {
-			t.Errorf("name %q contains whitespace, which the API rejects", name)
-		}
-		if !strings.HasPrefix(name, "ci-") {
-			t.Errorf("name %q missing ci- prefix", name)
-		}
-		if seen[name] {
-			t.Errorf("duplicate name %q", name)
-		}
-		seen[name] = true
+	}
+}
+
+func TestKeyOwnerIsAShortNameSafeFormOfTheLogin(t *testing.T) {
+	tests := []struct{ email, want string }{
+		{"tom@example.com", "tom"},
+		{"Tom.Franks+ci@example.com", "tomfrank"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.email, func(t *testing.T) {
+			t.Setenv("OSSPREY_CONFIG_DIR", t.TempDir())
+			payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"` + tt.email + `"}`))
+			if err := auth.Save(&auth.Credentials{IDToken: "h." + payload + ".s", AccessToken: "jwt"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := keyOwner(); got != tt.want {
+				t.Errorf("keyOwner() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestKeyOwnerWithoutALoginIsEmpty(t *testing.T) {
+	t.Setenv("OSSPREY_CONFIG_DIR", t.TempDir())
+	if got := keyOwner(); got != "" {
+		t.Errorf("keyOwner() = %q, want empty", got)
 	}
 }
 
@@ -431,7 +465,7 @@ func TestCreateCIKey_CodedConflictIsNotANameCollision(t *testing.T) {
 		io.WriteString(w, `{"message":"The organisation changed while this request was in flight. Please try again.","code":"retry"}`)
 	}))
 	defer ts.Close()
-	_, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	_, err := createCIKey(context.Background(), ts.URL, "jwt", "", "", time.Hour)
 	if calls != 1 {
 		t.Errorf("calls = %d, want 1", calls)
 	}

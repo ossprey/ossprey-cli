@@ -138,7 +138,7 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("request refused (%s): %s", label, sentence(or(e.Message, "Ossprey refused this request.")))
 	case RefusalKeyLimit:
 		return fmt.Sprintf("API key limit reached (%s): %s An admin of your team must free a key or raise the team's key limit "+
-			"before another can be created. `ossprey keys list` shows your own keys, and `ossprey keys revoke <id>` frees one of them.",
+			"before another can be created. `ossprey keys list` shows your own keys, and `ossprey keys revoke <id or name>` frees one of them.",
 			label, sentence(or(e.Message, "This organisation has reached its API key limit.")))
 	}
 	return fmt.Sprintf("API error (status %d): %s", e.StatusCode, e.Message)

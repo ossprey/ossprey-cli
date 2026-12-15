@@ -84,24 +84,82 @@ func TestKeysListEmpty(t *testing.T) {
 	}
 }
 
-func TestKeysRevoke(t *testing.T) {
-	seedLogin(t)
-	var gotMethod, gotPath string
+// keysServer answers the key list with listBody and records each DELETE path,
+// which it answers with deleteStatus.
+func keysServer(t *testing.T, listBody string, deleteStatus int, deleted *[]string) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
-		io.WriteString(w, `{"message":"API key deleted successfully"}`)
+		switch r.Method {
+		case http.MethodGet:
+			io.WriteString(w, listBody)
+		case http.MethodDelete:
+			*deleted = append(*deleted, r.URL.Path)
+			w.WriteHeader(deleteStatus)
+			io.WriteString(w, `{"message":"API key deleted successfully"}`)
+		default:
+			t.Errorf("request: %s %s", r.Method, r.URL.Path)
+		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	out, _, err := runKeys(t, "revoke", "k-live", "--url", srv.URL)
-	if err != nil {
-		t.Fatalf("keys revoke: %v", err)
+const twoKeys = `{"keys":[
+	{"id":"k-live","name":"ci-tom-a1","expiry":"2099-01-02T03:04:05+00:00","active":true},
+	{"id":"k-gone","name":"ci-tom-b2","expiry":"2099-01-02T03:04:05+00:00","active":false}
+]}`
+
+func TestKeysRevoke(t *testing.T) {
+	tests := []struct{ name, ref, wantPath, wantOut string }{
+		{"by id", "k-live", "/dashboard/v1/api-keys/k-live", "Revoked API key k-live"},
+		{"by name", "ci-tom-a1", "/dashboard/v1/api-keys/k-live", "Revoked API key ci-tom-a1"},
+		{"an id not in your list goes to the service", "k-teammate", "/dashboard/v1/api-keys/k-teammate", "Revoked"},
 	}
-	if gotMethod != http.MethodDelete || gotPath != "/dashboard/v1/api-keys/k-live" {
-		t.Errorf("request: %s %s", gotMethod, gotPath)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seedLogin(t)
+			var deleted []string
+			srv := keysServer(t, twoKeys, http.StatusOK, &deleted)
+
+			out, _, err := runKeys(t, "revoke", tt.ref, "--url", srv.URL)
+			if err != nil {
+				t.Fatalf("keys revoke: %v", err)
+			}
+			if len(deleted) != 1 || deleted[0] != tt.wantPath {
+				t.Errorf("deleted %v, want [%s]", deleted, tt.wantPath)
+			}
+			if !strings.Contains(out, tt.wantOut) {
+				t.Errorf("output: %q", out)
+			}
+		})
 	}
-	if !strings.Contains(out, "Revoked API key k-live") {
-		t.Errorf("output: %q", out)
+}
+
+func TestKeysRevokeByNameRefusesWhatItCannotPinDown(t *testing.T) {
+	tests := []struct{ name, list, ref, want string }{
+		{"two live keys share the name", `{"keys":[
+			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true},
+			{"id":"k2","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true}
+		]}`, "laptop", "revoke it by id"},
+		{"only an inactive key has the name", `{"keys":[
+			{"id":"k1","name":"old laptop","expiry":"2099-01-02T03:04:05+00:00","active":false}
+		]}`, "old laptop", "no API key"},
+		{"no key has the name and it is not an id", twoKeys, "my laptop", "no API key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seedLogin(t)
+			var deleted []string
+			srv := keysServer(t, tt.list, http.StatusOK, &deleted)
+
+			_, _, err := runKeys(t, "revoke", tt.ref, "--url", srv.URL)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to say %q", err, tt.want)
+			}
+			if len(deleted) != 0 {
+				t.Errorf("revoked %v, want nothing revoked", deleted)
+			}
+		})
 	}
 }
 
@@ -121,6 +179,10 @@ func TestKeysRevokeErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			seedLogin(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && tt.status != http.StatusUnauthorized {
+					io.WriteString(w, `{"keys":[{"id":"k1","name":"laptop","active":true}]}`)
+					return
+				}
 				w.WriteHeader(tt.status)
 				io.WriteString(w, tt.body)
 			}))

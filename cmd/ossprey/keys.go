@@ -55,7 +55,7 @@ func newKeysListCmd(apiURL *string) *cobra.Command {
 				return nil
 			}
 			printKeys(out, keys, time.Now())
-			fmt.Fprintln(cmd.ErrOrStderr(), "\nRevoke a key with `ossprey keys revoke <id>`.")
+			fmt.Fprintln(cmd.ErrOrStderr(), "\nRevoke a key with `ossprey keys revoke <id or name>`.")
 			return nil
 		},
 	}
@@ -63,26 +63,59 @@ func newKeysListCmd(apiURL *string) *cobra.Command {
 
 func newKeysRevokeCmd(apiURL *string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "revoke <id>",
-		Short: "Revoke one of your API keys by id (see `ossprey keys list`)",
+		Use:   "revoke <id or name>",
+		Short: "Revoke one of your API keys by id or name (see `ossprey keys list`)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id := args[0]
+			ref := args[0]
 			c, err := keysClient(cmd.Context(), *apiURL)
+			if err != nil {
+				return err
+			}
+			id, err := resolveKey(cmd.Context(), c, ref)
 			if err != nil {
 				return err
 			}
 			if err := c.DeleteAPIKey(cmd.Context(), id); err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-					return fmt.Errorf("no API key %q of yours to revoke (it may already be revoked); `ossprey keys list` shows your keys", apitext.OneLine(id))
+					return fmt.Errorf("no API key %q of yours to revoke (it may already be revoked); `ossprey keys list` shows your keys", apitext.OneLine(ref))
 				}
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Revoked API key %s. Anything still using it is refused from its next request.\n", apitext.OneLine(id))
+			fmt.Fprintf(cmd.OutOrStdout(), "Revoked API key %s. Anything still using it is refused from its next request.\n", apitext.OneLine(ref))
 			return nil
 		},
 	}
+}
+
+// resolveKey turns what the user typed into a key id: one of their keys with
+// that id, else their one live key with that name. Anything else that is shaped
+// like an id goes to the service as one, which answers for keys it does not list
+// here (an admin revoking a teammate's key).
+func resolveKey(ctx context.Context, c *client.Client, ref string) (string, error) {
+	keys, err := c.ListAPIKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	var named []client.APIKey
+	for _, k := range keys {
+		if k.ID == ref {
+			return k.ID, nil
+		}
+		if k.Name == ref && keyStatus(k, time.Now()) != "inactive" {
+			named = append(named, k)
+		}
+	}
+	switch {
+	case len(named) == 1:
+		return named[0].ID, nil
+	case len(named) > 1:
+		return "", fmt.Errorf("more than one of your keys is called %q; revoke it by id (`ossprey keys list` shows them)", apitext.OneLine(ref))
+	case client.ValidKeyID(ref):
+		return ref, nil
+	}
+	return "", fmt.Errorf("no API key %q of yours to revoke; `ossprey keys list` shows your keys", apitext.OneLine(ref))
 }
 
 // keysClient builds a bearer client from the stored login, refreshing it when

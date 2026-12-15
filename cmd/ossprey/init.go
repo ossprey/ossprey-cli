@@ -139,7 +139,7 @@ key name.`,
 			} else {
 				fmt.Fprintln(logOut, "[2/3] Creating an API key...")
 				var keyErr error
-				key, keyErr = createCIKey(ctx, apiURL, token, keyName, keyExpiry)
+				key, keyErr = createCIKey(ctx, apiURL, token, keyName, keyOwner(), keyExpiry)
 				if keyErr != nil {
 					if keyFailureIsFatal(noScan, keyStdout) {
 						return fmt.Errorf("could not create an API key: %w", keyErr)
@@ -180,7 +180,7 @@ key name.`,
 	}
 
 	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
-	cmd.Flags().StringVar(&keyName, "key-name", "", "name for the created API key (default: generated, e.g. ci-a1b2c3d4)")
+	cmd.Flags().StringVar(&keyName, "key-name", "", "name for the created API key (default: generated from your login, e.g. ci-tom-a1b2c3d4)")
 	cmd.Flags().DurationVar(&keyExpiry, "key-expiry", defaultKeyExpiry, "lifetime of the created API key (max 2 years)")
 	cmd.Flags().BoolVar(&noKey, "no-key", false, "don't create an API key (use when CI already has one)")
 	cmd.Flags().BoolVar(&doScan, "scan", false, "run the example scan without asking")
@@ -350,10 +350,10 @@ func keyFailureIsFatal(noScan, keyStdout bool) bool {
 }
 
 // createCIKey creates an API key for CI use, retrying with fresh generated
-// names on a 409 name collision. The caller decides whether a failure ends the
+// names (naming owner, see generateKeyName) on a 409 name collision. The caller decides whether a failure ends the
 // run; the error carries the service's reason (a key_limit says what an admin
 // must do).
-func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Duration) (*client.APIKey, error) {
+func createCIKey(ctx context.Context, apiURL, token, name, owner string, expiry time.Duration) (*client.APIKey, error) {
 	c, err := client.NewBearer(apiURL, token)
 	if err != nil {
 		return nil, err
@@ -362,7 +362,7 @@ func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Du
 	fixedName := name != ""
 	for attempt := 0; attempt < keyNameAttempts; attempt++ {
 		if !fixedName {
-			name = generateKeyName()
+			name = generateKeyName(owner)
 		}
 		key, err := c.CreateAPIKey(ctx, name, time.Now().Add(expiry))
 		if err == nil {
@@ -379,17 +379,48 @@ func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Du
 	return nil, fmt.Errorf("%d generated names collided", keyNameAttempts)
 }
 
-// generateKeyName returns a fresh key name like "ci-a1b2c3d4". It stays within
+// generateKeyName returns a fresh key name like "ci-tom-a1b2c3d4", naming the
+// person it was made for so their team can tell whose key it is. It stays within
 // the API's constraints (max 20 chars, no whitespace) and the random suffix keeps
-// re-runs of init from colliding with earlier keys.
-func generateKeyName() string {
+// re-runs of init from colliding with earlier keys. owner is a short name for
+// the person (keyOwner), or "" to leave it out.
+func generateKeyName(owner string) string {
+	prefix := "ci-"
+	if owner != "" {
+		prefix += owner + "-"
+	}
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
 		// crypto/rand failing is effectively fatal elsewhere; a fixed name
 		// still works (the API rejects duplicates and init retries).
 		return "ci-ossprey-init"
 	}
-	return "ci-" + hex.EncodeToString(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+// maxOwnerInName leaves room in a 20-character key name for "ci-", a hyphen and
+// the 8-character random suffix.
+const maxOwnerInName = 8
+
+// keyOwner returns a short, name-safe form of the signed-in person's email
+// address (its part before the @, lower case, letters and digits only), or ""
+// when the stored login does not say who they are.
+func keyOwner() string {
+	creds, err := auth.Load()
+	if err != nil {
+		return ""
+	}
+	local, _, _ := strings.Cut(creds.Identity(), "@")
+	var b strings.Builder
+	for _, r := range strings.ToLower(local) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+		if b.Len() == maxOwnerInName {
+			break
+		}
+	}
+	return b.String()
 }
 
 // keyValue returns the key's secret, or "" when no key was created — which is
@@ -420,7 +451,7 @@ func printKeyTo(out io.Writer, key *client.APIKey) {
 	if key.ID != "" {
 		fmt.Fprintf(out, "this one with `ossprey keys revoke %s`. `ossprey keys list` shows all your keys.\n", key.ID)
 	} else {
-		fmt.Fprintln(out, "this one with `ossprey keys revoke <id>`; `ossprey keys list` shows its id.")
+		fmt.Fprintln(out, "this one with `ossprey keys revoke <id or name>`; `ossprey keys list` shows both.")
 	}
 	fmt.Fprintln(out)
 }
