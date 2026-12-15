@@ -167,15 +167,23 @@ func (c *Client) apiError(status int, body []byte) *APIError {
 	return &APIError{StatusCode: status, Code: code, Message: msg, credential: c.credential()}
 }
 
-// scrub removes the monitor id from text the service sent back. The id is the
-// whole credential and travels in the path, so a message that echoes the path
-// must not print it. It runs before any normalising or cutting to length, so
-// a token that crosses the cut is never left mostly readable.
+// scrub removes the credential this client sent from text the service sent
+// back, so a message that echoes the request (a monitor id in the path, an
+// API key or bearer token in a header) never prints it. It runs before any
+// normalising or cutting to length, so a credential that crosses the cut is
+// never left mostly readable.
 func (c *Client) scrub(s string) string {
-	if c.IngestToken == "" {
-		return s
+	if c.IngestToken != "" {
+		s = strings.ReplaceAll(s, c.IngestToken, monitor.Redact(c.IngestToken))
 	}
-	return strings.ReplaceAll(s, c.IngestToken, monitor.Redact(c.IngestToken))
+	for _, secret := range []string{c.APIKey, c.BearerToken} {
+		// A very short value would redact ordinary words; real credentials
+		// are far longer.
+		if len(secret) >= 8 {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	return s
 }
 
 // bodyText is a response body made safe to print in an error: scrubbed,

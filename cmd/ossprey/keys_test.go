@@ -47,7 +47,7 @@ func TestKeysList(t *testing.T) {
 			{"id":"k-live","name":"ci-a1","created":"2026-01-02T03:04:05.123456+00:00","expiry":"2099-01-02T03:04:05+00:00","active":true,"last_used":"2026-12-01T09:00:00+00:00"},
 			{"id":"k-old","name":"old","created":"2025-01-02T03:04:05+00:00","expiry":"2026-01-02T03:04:05+00:00","active":true,"last_used":null},
 			{"id":"k-off","name":"evil\u001b[2Jname","created":"2025-01-02T03:04:05+00:00","expiry":"2099-01-02T03:04:05+00:00","active":false},
-			{"id":"k-odd","name":"odd","created":"2025","expiry":"soon"}
+			{"id":"k-odd","name":"odd","created":"2025","expiry":"soon","last_used":7}
 		]}`)
 	}))
 	defer srv.Close()

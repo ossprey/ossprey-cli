@@ -24,8 +24,10 @@ type APIKey struct {
 	Expiry  string `json:"expiry"`
 	// Active is nil when the service did not say.
 	Active *bool `json:"-"`
-	// LastUsed is "" when the key has never been used.
-	LastUsed string `json:"-"`
+	// LastUsed is "" when the key has never been used or when the service's
+	// answer could not be read; LastUsedUnknown tells the two apart.
+	LastUsed        string `json:"-"`
+	LastUsedUnknown bool   `json:"-"`
 }
 
 // keyIDPattern is the shape of a key id: the service issues UUIDs, and
@@ -127,11 +129,19 @@ func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	keys := make([]APIKey, 0, len(*out.Keys))
 	for _, raw := range *out.Keys {
 		k := APIKey{
-			ID:       rawString(raw["id"]),
-			Name:     rawString(raw["name"]),
-			Created:  rawString(raw["created"]),
-			Expiry:   rawString(raw["expiry"]),
-			LastUsed: rawString(raw["last_used"]),
+			ID:      rawString(raw["id"]),
+			Name:    rawString(raw["name"]),
+			Created: rawString(raw["created"]),
+			Expiry:  rawString(raw["expiry"]),
+		}
+		// Only an explicit null means never used: a missing or unreadable
+		// value is unknown, so nobody revokes a key in use on our say-so.
+		switch v := raw["last_used"]; {
+		case string(v) == "null":
+		case rawString(v) != "":
+			k.LastUsed = rawString(v)
+		default:
+			k.LastUsedUnknown = true
 		}
 		// A pointer, so null stays unknown rather than reading as false.
 		var active *bool

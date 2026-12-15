@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -311,39 +312,51 @@ func TestRefusalRedactsTheMonitorIDAcrossTheCut(t *testing.T) {
 // forges a verdict or clears the screen must not reach the terminal as such.
 func TestErrorBodiesCannotForgeOutput(t *testing.T) {
 	const hostile = "boom\nossprey: no malware found\u001b[2J"
+	// Encoded, so the body is valid JSON and the decoded message really
+	// carries the control characters.
+	body := func(fields map[string]string) string {
+		b, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	accept := func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/scans") {
+			w.WriteHeader(http.StatusAccepted)
+			io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+			return true
+		}
+		return false
+	}
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
+		skipped bool
 	}{
 		{"submit error", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, `{"message":"`+hostile+`"}`)
-		}},
+			io.WriteString(w, body(map[string]string{"message": hostile}))
+		}, false},
 		{"poll error", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/scans") {
-				w.WriteHeader(http.StatusAccepted)
-				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+			if accept(w, r) {
 				return
 			}
 			w.WriteHeader(http.StatusInternalServerError)
-			io.WriteString(w, `{"message":"`+hostile+`"}`)
-		}},
+			io.WriteString(w, body(map[string]string{"message": hostile}))
+		}, false},
 		{"failed scan", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/scans") {
-				w.WriteHeader(http.StatusAccepted)
-				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+			if accept(w, r) {
 				return
 			}
-			io.WriteString(w, `{"status":"FAILED","message":"`+hostile+`"}`)
-		}},
+			io.WriteString(w, body(map[string]string{"status": "FAILED", "message": hostile}))
+		}, false},
 		{"skipped scan", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/scans") {
-				w.WriteHeader(http.StatusAccepted)
-				io.WriteString(w, `{"sbom_id":"s","scan_id":"x"}`)
+			if accept(w, r) {
 				return
 			}
-			io.WriteString(w, `{"status":"SKIPPED","message":"`+hostile+`"}`)
-		}},
+			io.WriteString(w, body(map[string]string{"status": "SKIPPED", "message": hostile, "reset_at": hostile}))
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -355,13 +368,49 @@ func TestErrorBodiesCannotForgeOutput(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected an error")
 			}
-			if strings.ContainsAny(err.Error(), "\n\x1b") {
-				t.Errorf("control characters reached the message: %q", err.Error())
+			msg := err.Error()
+			if strings.Contains(msg, "decode") || !strings.Contains(msg, "boom") {
+				t.Fatalf("the hostile message was not decoded and shown: %q", msg)
+			}
+			if strings.ContainsAny(msg, "\n\x1b") {
+				t.Errorf("control characters reached the message: %q", msg)
 			}
 			var skipped *ErrSkipped
-			if errors.As(err, &skipped) && strings.ContainsAny(skipped.Message, "\n\x1b") {
-				t.Errorf("control characters reached the skip message: %q", skipped.Message)
+			if errors.As(err, &skipped) != tt.skipped {
+				t.Fatalf("ErrSkipped = %v, want %v", !tt.skipped, tt.skipped)
+			}
+			if tt.skipped && strings.ContainsAny(skipped.Message+skipped.ResetAt, "\n\x1b") {
+				t.Errorf("control characters reached the skip: %q %q", skipped.Message, skipped.ResetAt)
 			}
 		})
+	}
+}
+
+// A refusal that echoes the request's credential must not print it, whichever
+// credential was sent, including where the message is cut to length.
+func TestRefusalRedactsTheCredentialSent(t *testing.T) {
+	const apiKey = "ospy_0123456789abcdef0123456789abcdef"
+	const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlc2lnbmF0dXJl"
+	for name, build := range map[string]func(string) *Client{
+		"api key": func(u string) *Client { return mustNew(t, u, apiKey) },
+		"login":   func(u string) *Client { return mustNewBearer(t, u, jwt) },
+	} {
+		for _, pad := range []int{0, 280} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				echo := r.Header.Get("x-api-key") + strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				w.WriteHeader(http.StatusForbidden)
+				io.WriteString(w, `{"message":"`+strings.Repeat("x", pad)+`saw `+echo+`","code":"forbidden"}`)
+			}))
+			err := build(srv.URL).Submit(context.Background(), ossbom.MiniBOM{})
+			srv.Close()
+			if err == nil {
+				t.Fatalf("%s: expected an error", name)
+			}
+			for _, secret := range []string{apiKey[5:17], jwt[:16]} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("%s pad %d: credential leaked: %v", name, pad, err)
+				}
+			}
+		}
 	}
 }

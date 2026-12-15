@@ -105,7 +105,10 @@ func printKeys(out io.Writer, keys []client.APIKey, now time.Time) {
 	fmt.Fprintln(tw, "ID\tNAME\tCREATED\tEXPIRES\tLAST USED\tSTATUS")
 	for _, k := range keys {
 		lastUsed := "never"
-		if k.LastUsed != "" {
+		switch {
+		case k.LastUsedUnknown:
+			lastUsed = "unknown"
+		case k.LastUsed != "":
 			lastUsed = day(k.LastUsed)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",

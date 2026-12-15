@@ -79,7 +79,10 @@ into CI.
 The key is shown once and cannot be retrieved later — the API stores only a
 hash of it. Use --key-stdout to pipe it somewhere instead, e.g.
 
-    ossprey init --no-scan --key-stdout | gh secret set OSSPREY_API_KEY
+    KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
+
+init exits 2 and prints nothing on stdout when the key cannot be created, so
+check its exit status before storing the key, as above.
 
 Re-running is safe: an existing login is reused, and each run generates a fresh
 key name.`,
@@ -365,8 +368,10 @@ func createCIKey(ctx context.Context, apiURL, token, name string, expiry time.Du
 		if err == nil {
 			return key, nil
 		}
+		// A name collision is an uncoded 409; a coded one (retry, an
+		// operation in progress) is the service's answer and goes back as is.
 		var apiErr *client.APIError
-		if !fixedName && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+		if !fixedName && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && apiErr.Code == "" {
 			continue // name collision: try a fresh random name
 		}
 		return nil, err

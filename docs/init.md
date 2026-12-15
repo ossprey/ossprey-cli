@@ -83,10 +83,7 @@ ossprey init --key-expiry 720h           # 30 days instead of the default year
 **Piping the key straight into a secret store**
 
 ```sh
-# GitHub — gh reads the secret value from stdin
-ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
-
-# The same, storing the key only if init succeeded
+# GitHub: gh reads the secret value from stdin; store the key only if init succeeded
 KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
 
 # Into a shell variable (progress output goes to stderr, so discard it)
@@ -141,7 +138,7 @@ output goes to stderr), so you can pipe it straight into a secret store without
 it ever touching your scrollback or disk:
 
 ```sh
-ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
+KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
 ```
 
 **Re-running creates another key.** Keys are shown only once, so the usual reason

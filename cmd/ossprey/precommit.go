@@ -208,6 +208,7 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 	}
 
 	res, err := precommitCheckFn(ctx, apiURL, apiKey, purls)
+	partial := err != nil
 	if err != nil {
 		// A refusal (expired credential, role, removed access) fails open
 		// like any outage, but says so plainly: it is not a clean commit,
@@ -261,7 +262,9 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 	if code := reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose, false); code != 0 {
 		return code
 	}
-	if verbose {
+	// After a partial failure nothing says how many were answered, so no
+	// count is claimed; the warning above already said what was not checked.
+	if verbose && !partial {
 		// An unavailable package is not counted as checked under any policy.
 		fmt.Fprintf(w, "ossprey: %d staged package(s) checked, none known-malicious\n", max(len(purls)-unchecked, 0))
 	}

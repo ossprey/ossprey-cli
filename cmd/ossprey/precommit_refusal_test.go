@@ -109,3 +109,25 @@ func TestPrecommitEarlierUnavailableFollowsThePolicyAfterAFailure(t *testing.T) 
 		})
 	}
 }
+
+// After a partial failure the verbose summary must not claim packages were
+// checked: only the ones answered were.
+func TestPrecommitPartialFailureMakesNoCleanClaim(t *testing.T) {
+	refusal := &client.APIError{StatusCode: 403, Code: client.CodeForbidden, Message: "no"}
+	for _, policy := range []string{"warn", "allow"} {
+		t.Run(policy, func(t *testing.T) {
+			t.Setenv("OSSPREY_ON_UNAVAILABLE", policy)
+			stubPrecommit(t, twoStagedPackages(),
+				func(context.Context, string, string, []string) (client.MalwareCheck, error) {
+					return client.MalwareCheck{Unavailable: railsUnavailable}, refusal
+				})
+			var out bytes.Buffer
+			if code := runPrecommit(context.Background(), "https://api.test", "key", "", true, &out); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out.String())
+			}
+			if strings.Contains(out.String(), "none known-malicious") {
+				t.Errorf("a partial check was summarised as clean:\n%s", out.String())
+			}
+		})
+	}
+}

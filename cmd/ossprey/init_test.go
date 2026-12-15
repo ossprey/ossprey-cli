@@ -420,3 +420,22 @@ func TestPrintKeySanitisesMetadata(t *testing.T) {
 		t.Errorf("no-id key should point at keys list:\n%s", got)
 	}
 }
+
+// Only a name collision (an uncoded 409) earns a fresh name; a coded 409 such
+// as retry is the service's answer and comes back as itself.
+func TestCreateCIKey_CodedConflictIsNotANameCollision(t *testing.T) {
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusConflict)
+		io.WriteString(w, `{"message":"The organisation changed while this request was in flight. Please try again.","code":"retry"}`)
+	}))
+	defer ts.Close()
+	_, err := createCIKey(context.Background(), ts.URL, "jwt", "", time.Hour)
+	if calls != 1 {
+		t.Errorf("calls = %d, want 1", calls)
+	}
+	if err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Errorf("err = %v, want the service's reason", err)
+	}
+}

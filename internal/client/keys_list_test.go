@@ -102,19 +102,24 @@ func TestDeleteAPIKeyRejectsIDsThatCouldRetargetTheRequest(t *testing.T) {
 	}
 }
 
-// A redirect is not a revocation: following it turned a DELETE into a GET of
-// the collection, which answered 200 and read as success.
+// A redirect is not a revocation: following a 303 turned the DELETE into a
+// GET of the collection, whose 200 read as success.
 func TestDeleteAPIKeyDoesNotFollowRedirects(t *testing.T) {
+	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		if r.Method != http.MethodDelete {
 			io.WriteString(w, `{"keys":[]}`)
 			return
 		}
-		http.Redirect(w, r, "/dashboard/v1/api-keys", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/dashboard/v1/api-keys", http.StatusSeeOther)
 	}))
 	defer srv.Close()
 	if err := mustNewBearer(t, srv.URL, "jwt").DeleteAPIKey(context.Background(), "k1"); err == nil {
 		t.Fatal("a redirected revocation reported success")
+	}
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1: the redirect was followed", requests)
 	}
 }
 
@@ -183,5 +188,26 @@ func TestListAPIKeysNullActiveIsUnknown(t *testing.T) {
 	}
 	if keys[0].Active != nil || keys[1].Active != nil || keys[2].Active == nil || *keys[2].Active {
 		t.Errorf("active: %v %v %v", keys[0].Active, keys[1].Active, keys[2].Active)
+	}
+}
+
+// Only an explicit null means a key was never used; a missing or unreadable
+// value is unknown, so nobody revokes a key in use on our say-so.
+func TestListAPIKeysLastUsed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"keys":[{"id":"k1","last_used":null},{"id":"k2"},{"id":"k3","last_used":17},{"id":"k4","last_used":"2026-12-01T00:00:00Z"}]}`)
+	}))
+	defer srv.Close()
+	keys, err := mustNewBearer(t, srv.URL, "jwt").ListAPIKeys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		used    string
+		unknown bool
+	}{{"", false}, {"", true}, {"", true}, {"2026-12-01T00:00:00Z", false}} {
+		if keys[i].LastUsed != want.used || keys[i].LastUsedUnknown != want.unknown {
+			t.Errorf("key %d: LastUsed %q unknown %v, want %q %v", i, keys[i].LastUsed, keys[i].LastUsedUnknown, want.used, want.unknown)
+		}
 	}
 }

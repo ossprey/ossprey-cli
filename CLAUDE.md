@@ -94,7 +94,8 @@ Windows resolves it under `%LOCALAPPDATA%`.
    this with a real `/dev/null` stdin.
 
    `--key-stdout` writes the bare key to stdout for piping into a secret store
-   (`ossprey init --key-stdout | gh secret set OSSPREY_API_KEY`), so every
+   (`KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set
+   OSSPREY_API_KEY`, checked so a failed key never reaches the store), so every
    human-facing line must go to `logOut` (stderr in that mode) — hence the
    `io.Writer` threaded through `ensureLogin`/`freshLogin`/`runDeviceLogin`. It is
    mutually exclusive with `--scan` because a scan verdict on stdout would corrupt
