@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ossprey/ossprey-cli/internal/monitor"
 )
 
 // APIKey is the API's representation of a key. Key holds the secret value and
@@ -36,15 +38,23 @@ type APIKey struct {
 // or forge output where the id is printed.
 var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
+// apiKeyPrefix starts every API key's value.
+const apiKeyPrefix = "ospy_"
+
+// LooksLikeSecret reports whether s carries an API key or monitor token
+// (ospy_..., ospi_...) in any case, for example pasted where a key's id or
+// name belongs. Such text is never an id or a name, and must not land in a
+// URL or a message.
+func LooksLikeSecret(s string) bool {
+	p := strings.ToLower(s)
+	return strings.Contains(p, apiKeyPrefix) || strings.Contains(p, monitor.Prefix)
+}
+
 // ValidKeyID reports whether id is safe to put in a request path and in a
 // suggested command. It never starts with a hyphen, which a command would read
-// as a flag. A key or monitor secret (ospy_..., ospi_...) matches the
-// character set but is never an id, and must not land in a URL or a message.
+// as a flag, and is never a secret, which matches the character set.
 func ValidKeyID(id string) bool {
-	if p := strings.ToLower(id); strings.HasPrefix(p, "ospy_") || strings.HasPrefix(p, "ospi_") {
-		return false
-	}
-	return keyIDPattern.MatchString(id)
+	return !LooksLikeSecret(id) && keyIDPattern.MatchString(id)
 }
 
 // validKeyValue reports whether a created key's secret is a single printable
@@ -86,7 +96,9 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiry time.Time
 	if err != nil {
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
-	if status != http.StatusCreated {
+	// Any success is decoded, never printed as an error: its body holds the
+	// new key's secret.
+	if status/100 != 2 {
 		return nil, c.apiError(status, respBody)
 	}
 

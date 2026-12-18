@@ -108,7 +108,12 @@ Windows resolves it under `%LOCALAPPDATA%`.
    surface, and `ossprey keys list|revoke` (`cmd/ossprey/keys.go`, on the same
    bearer-token `/dashboard/v1/api-keys` routes) is for revoking, not
    retrieving. Init's guidance never points at the dashboard: a Scan only member
-   cannot open it, so every hint names the CLI command instead.
+   cannot open it, so every hint names the CLI command instead. Every command
+   resolves the API URL the same way (`--url`, else `OSSPREY_API_URL`, else
+   production, via `apiURLFromEnv`), and a hint carries `--url` when the run
+   targets another server (`withURL`), so following it never acts on a
+   different environment. `keys revoke` refuses anything shaped like a secret
+   (`client.LooksLikeSecret`) before any request, and never echoes it.
 
    **Re-running is safe but not idempotent:** step 2 mints a *new* key each run
    (fresh random name, retried on a 409 collision). That is deliberate — the
@@ -724,7 +729,7 @@ that rather than "look in the dashboard", which a Scan only member cannot open; 
 with the default here. Network timeouts go through `explainTimeout` so a bare
 `context deadline exceeded` never reaches the user.
 
-`401`/`403` become `authError`, an `*APIError` that keeps the service's `code`
+`401`/`403` become `apiError`, an `*APIError` that keeps the service's `code`
 and message (`refusal.go`) and still names the credential the client actually
 used (`--api-key`/env, a stored login, or a monitor id; see
 `submit.NewClient`). Every path that talks to the service goes through it:

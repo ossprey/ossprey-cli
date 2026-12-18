@@ -13,7 +13,7 @@ Every command, flag and credential the CLI understands.
 | [`ossprey shim install`](shims.md) | Put shims on `PATH` so installs are checked without the `ossprey` prefix. |
 | [`ossprey precommit`](precommit.md) | Git pre-commit hook: block commits that stage known-malicious packages. |
 | [`ossprey trust list\|add\|remove`](trust.md) | Manage trusted registries and npm scopes, whose packages are neither checked nor sent. |
-| [`ossprey keys list\|revoke <id>`](#api-keys) | List your API keys, or revoke one by id. Uses your login. |
+| [`ossprey keys list\|revoke <id or name>`](#api-keys) | List your API keys, or revoke one by id or name. Uses your login. |
 | [`ossprey login`](#authentication) | Browser login via Auth0. Stores tokens locally. |
 | [`ossprey whoami`](#authentication) | Show who the stored login belongs to. |
 | [`ossprey logout`](#authentication) | Remove the stored login. |
@@ -96,7 +96,7 @@ a `verdict`, only when the scan actually reached one.
 | -------- | --------------- | ------ |
 | `OSSPREY_API_KEY` | `--api-key` | API key. A stored `ossprey login` still wins. |
 | `API_KEY` | — | Legacy spelling of the above, lowest precedence. |
-| `OSSPREY_API_URL` | `--url` | Override the API URL. |
+| `OSSPREY_API_URL` | `--url` | Override the API URL, for every command that talks to the API. |
 | `OSSPREY_VERBOSE=1` | `-v` | Explain every warning, including a failed resolver's output. On the forwarders and shims, which parse no flags, it also turns on everything they print besides a malware block, a platform error or the one-line clean verdict: warnings, scan narration and informational findings. |
 | `OSSPREY_SKIP_CI=1` | `--skip-ci` | Kill switch: no scan runs at all. |
 | `OSSPREY_PASSIVE=1` | `--passive` | Observe-only: submit, never block or fail. |
@@ -133,7 +133,7 @@ ossprey scan [path] [flags]
 | `--no-version-lookup` | Don't query the registry to resolve unpinned dependencies; leave them versionless. |
 | `--depth <n>` | Read only `<n>` directory levels: `1` is the scanned directory's own files, `2` adds its immediate subdirectories. `0` (the default) reads the whole tree. So does a value over 256. Also settable as `OSSPREY_SCAN_DEPTH`; a typed `--depth 0` overrides it. |
 | `--timeout <dur>` | Give up cataloguing after this long and emit whatever resolved (or `OSSPREY_SCAN_TIMEOUT`). Off by default. |
-| `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
+| `--url <url>` | Override the Ossprey API URL (default `OSSPREY_API_URL`, else `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |
 | `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does (see [above](#packages-too-large-to-verify)); overrides `OSSPREY_ON_TOO_LARGE`. Default `warn`. |
@@ -187,7 +187,7 @@ check exits `0` with `unscanned` set, as other ecosystems do.
 | Flag | Description |
 |------|-------------|
 | `-e, --eco-system <pypi\|npm\|cargo\|github>` | Package ecosystem (required). |
-| `--url <url>` | Override the Ossprey API URL. |
+| `--url <url>` | Override the Ossprey API URL (or `OSSPREY_API_URL`). |
 | `--api-key <key>` | API key (or env var). |
 | `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does; overrides `OSSPREY_ON_TOO_LARGE`. Default `warn`. |
 | `--dry-run-safe` | Skip the API; report an empty vulnerability list. |
@@ -249,17 +249,6 @@ A member whose role is **Scan only** can scan with the CLI, the forwarders and
 shims, the git and brew wrappers and the pre-commit hook, and can create, list
 and revoke their own API keys, but cannot open the dashboard.
 
-## API keys
-
-`ossprey keys list` shows the API keys you created (id, name, dates and whether
-each still works). Key values are never shown again after creation.
-`ossprey keys revoke <id or name>` revokes one; anything still using it is refused from
-its next request. Both use your `ossprey login`, since an API key cannot manage
-API keys, and take `--url` (or `OSSPREY_API_URL`) like the other commands.
-
-To replace a key, create a new one with `ossprey init --no-scan`, put it where the
-old one was used and check it works, then revoke the old one.
-
 `--local`, `--dry-run-safe` and `--dry-run-malicious` don't talk to the API
 and don't need credentials.
 
@@ -279,6 +268,16 @@ ossprey scan . --url https://api.qa.ossprey.com
 The Auth0 application behind the client ID must be a **Native** app with the
 **Device Code** and **Refresh Token** grants enabled, and the API must have
 **Allow Offline Access** on.
+
+## API keys
+
+`ossprey keys list` shows the API keys you created (id, name, dates and whether
+each still works). Key values are never shown again after creation.
+`ossprey keys revoke <id or name>` revokes one; anything still using it is refused from
+its next request. Both use your `ossprey login`, since an API key cannot manage
+API keys, and take `--url` (or `OSSPREY_API_URL`) like the other commands.
+
+To replace a key, follow [the steps in the init guide](init.md#getting-the-key-somewhere-useful).
 
 ---
 

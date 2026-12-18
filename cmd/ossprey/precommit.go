@@ -136,7 +136,7 @@ package blocks whatever its grade. Anything we cannot grade blocks too.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&apiURL, "url", envOr("OSSPREY_API_URL", defaultAPIURL), "Ossprey API URL (or OSSPREY_API_URL env var)")
+	cmd.Flags().StringVar(&apiURL, "url", apiURLFromEnv(), apiURLUsage)
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var)")
 	cmd.Flags().StringVar(&onUnavailable, "on-unavailable", "", "what a package the lookup could not check does: warn (default), block or allow (or "+env.OnUnavailableEnv+")")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "report progress even when the commit is clean")

@@ -30,7 +30,7 @@ $ ossprey init
 [1/3] Checking login...
 Already logged in as you@example.com.
 [2/3] Creating an API key...
-Created API key "ci-3f9a1c02" (id 4b1e…, expires 2027-08-14T09:15:00Z).
+Created API key "ci-you-3f9a1c02" (id 4b1e…, expires 2027-08-14T09:15:00Z).
 This is the only time it is shown — it cannot be retrieved later:
 
     ospy_...
@@ -163,13 +163,13 @@ Flags:
 
 | Flag | Default | Purpose |
 |------|---------|---------|
-| `--key-name <name>` | generated (`ci-<random>`) | Name for the created API key (max 20 chars, no whitespace). |
+| `--key-name <name>` | generated (`ci-<owner>-<random>`, or `ci-<random>` when your login has no email) | Name for the created API key (max 20 chars, no whitespace). |
 | `--key-expiry <dur>` | `8760h` (1 year) | Lifetime of the created key. The API caps this at 2 years. |
 | `--no-key` | off | Don't create a key. The scan then uses your login. |
 | `--scan` | ask | Run the example scan without asking. |
 | `--no-scan` | ask | Skip the example scan without asking. |
 | `--key-stdout` | off | Print only the key on stdout, for piping. Implies no scan. |
-| `--url <url>` | `https://api.ossprey.com` | Ossprey API URL. |
+| `--url <url>` | `https://api.ossprey.com` | Ossprey API URL (or `OSSPREY_API_URL`). |
 | `--auth0-domain <host>` | `auth.ossprey.com` | Auth0 domain (or `OSSPREY_AUTH0_DOMAIN`). |
 | `--client-id <id>` | production app | Auth0 client ID (or `OSSPREY_AUTH0_CLIENT_ID`). |
 | `--audience <url>` | `https://api.ossprey.com` | Auth0 API audience (or `OSSPREY_AUTH0_AUDIENCE`). |

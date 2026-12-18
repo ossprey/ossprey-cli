@@ -81,8 +81,8 @@ hash of it. Use --key-stdout to pipe it somewhere instead, e.g.
 
     KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
 
-init exits 2 and prints nothing on stdout when the key cannot be created, so
-check its exit status before storing the key, as above.
+With --key-stdout, init exits 2 and prints nothing on stdout when the key
+cannot be created, so check its exit status before storing the key, as above.
 
 Re-running is safe: an existing login is reused, and each run generates a fresh
 key name.`,
@@ -179,7 +179,7 @@ key name.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
+	cmd.Flags().StringVar(&apiURL, "url", apiURLFromEnv(), apiURLUsage)
 	cmd.Flags().StringVar(&keyName, "key-name", "", "name for the created API key (default: generated from your login, e.g. ci-tom-a1b2c3d4)")
 	cmd.Flags().DurationVar(&keyExpiry, "key-expiry", defaultKeyExpiry, "lifetime of the created API key (max 2 years)")
 	cmd.Flags().BoolVar(&noKey, "no-key", false, "don't create an API key (use when CI already has one)")
@@ -344,7 +344,7 @@ func promptYesNo(in io.Reader, out io.Writer, question string, def bool) bool {
 // keyFailureIsFatal reports whether a key that could not be created fails the
 // run. Only when the key was all the user asked for: --no-scan, or
 // --key-stdout, which implies no scan and would otherwise hand a pipe an empty
-// secret. Any other run goes on to scan, as a key limit must not cost the scan.
+// secret. Any other run may still scan, and a key limit must not cost it that.
 func keyFailureIsFatal(noScan, keyStdout bool) bool {
 	return noScan || keyStdout
 }
@@ -404,13 +404,17 @@ const maxOwnerInName = 8
 
 // keyOwner returns a short, name-safe form of the signed-in person's email
 // address (its part before the @, lower case, letters and digits only), or ""
-// when the stored login does not say who they are.
+// when the stored login does not hold an email. An Auth0 subject is not used:
+// it means nothing to the team reading the name.
 func keyOwner() string {
 	creds, err := auth.Load()
 	if err != nil {
 		return ""
 	}
-	local, _, _ := strings.Cut(creds.Identity(), "@")
+	local, _, isEmail := strings.Cut(creds.Identity(), "@")
+	if !isEmail {
+		return ""
+	}
 	var b strings.Builder
 	for _, r := range strings.ToLower(local) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {

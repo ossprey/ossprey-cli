@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,30 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ossprey/ossprey-cli/internal/auth"
+	"github.com/ossprey/ossprey-cli/internal/client"
 )
 
-// seedLogin stores a valid login in a throwaway config dir.
+// seedLogin stores a valid login for the default tenant in a throwaway
+// config dir.
 func seedLogin(t *testing.T) {
 	t.Helper()
-	t.Setenv("OSSPREY_CONFIG_DIR", t.TempDir())
-	if err := auth.Save(&auth.Credentials{
-		Domain: "auth.test", ClientID: "cid", Audience: "https://api.test",
-		AccessToken: "jwt", ExpiresAt: time.Now().Add(time.Hour).UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	isolateConfig(t)
+	storedDefaultLogin(t)
 }
 
 func runKeys(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	cmd := newKeysCmd()
-	var out, errOut bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errOut)
-	cmd.SetArgs(args)
-	err = cmd.Execute()
-	return out.String(), errOut.String(), err
+	return runCmd(t, newKeysCmd(), args...)
 }
 
 func TestKeysList(t *testing.T) {
@@ -56,16 +45,57 @@ func TestKeysList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("keys list: %v", err)
 	}
-	if gotAuth != "Bearer jwt" {
+	if gotAuth != "Bearer stored-token" {
 		t.Errorf("auth: %q", gotAuth)
 	}
-	for _, want := range []string{"ID", "NAME", "k-live", "ci-a1", "2026-01-02", "2099-01-02", "2026-12-01", "active", "k-old", "never", "expired", "k-off", "inactive", "k-odd", "unknown"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
+	rows := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) > 0 {
+			rows[f[0]] = line
+		}
+	}
+	for id, want := range map[string][]string{
+		"ID":     {"NAME", "CREATED", "EXPIRES", "LAST USED", "STATUS"},
+		"k-live": {"ci-a1", "2026-01-02", "2099-01-02", "2026-12-01"},
+		"k-old":  {"never"},
+		"k-off":  {},
+		"k-odd":  {"odd"},
+	} {
+		if _, ok := rows[id]; !ok {
+			t.Errorf("no row for %s:\n%s", id, out)
+		}
+		for _, w := range want {
+			if !strings.Contains(rows[id], w) {
+				t.Errorf("row %s lacks %q: %q", id, w, rows[id])
+			}
 		}
 	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a key name reached the terminal unsanitised:\n%q", out)
+	}
+}
+
+// Status is judged against a fixed clock, so each case says exactly one thing.
+func TestKeyStatus(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	yes, no := true, false
+	for name, tt := range map[string]struct {
+		key  client.APIKey
+		want string
+	}{
+		"active":                 {client.APIKey{Active: &yes, Expiry: "2027-01-01T00:00:00Z"}, "active"},
+		"expired":                {client.APIKey{Active: &yes, Expiry: "2026-01-01T00:00:00Z"}, "expired"},
+		"expires now":            {client.APIKey{Active: &yes, Expiry: "2026-06-01T00:00:00Z"}, "expired"},
+		"revoked":                {client.APIKey{Active: &no, Expiry: "2027-01-01T00:00:00Z"}, "inactive"},
+		"revoked beats expired":  {client.APIKey{Active: &no, Expiry: "2026-01-01T00:00:00Z"}, "inactive"},
+		"active not sent":        {client.APIKey{Expiry: "2027-01-01T00:00:00Z"}, "unknown"},
+		"expiry not a timestamp": {client.APIKey{Active: &yes, Expiry: "soon"}, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := keyStatus(tt.key, now); got != tt.want {
+				t.Errorf("keyStatus = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -106,7 +136,9 @@ func keysServer(t *testing.T, listBody string, deleteStatus int, deleted *[]stri
 
 const twoKeys = `{"keys":[
 	{"id":"k-live","name":"ci-tom-a1","expiry":"2099-01-02T03:04:05+00:00","active":true},
-	{"id":"k-gone","name":"ci-tom-b2","expiry":"2099-01-02T03:04:05+00:00","active":false}
+	{"id":"k-gone","name":"ci-tom-b2","expiry":"2099-01-02T03:04:05+00:00","active":false},
+	{"id":"k-old","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":false},
+	{"id":"k-new","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true}
 ]}`
 
 func TestKeysRevoke(t *testing.T) {
@@ -114,6 +146,7 @@ func TestKeysRevoke(t *testing.T) {
 		{"by id", "k-live", "/dashboard/v1/api-keys/k-live", "Revoked API key k-live"},
 		{"by name", "ci-tom-a1", "/dashboard/v1/api-keys/k-live", "Revoked API key ci-tom-a1"},
 		{"an id not in your list goes to the service", "k-teammate", "/dashboard/v1/api-keys/k-teammate", "Revoked"},
+		{"by name, past a revoked key of the same name", "laptop", "/dashboard/v1/api-keys/k-new", "Revoked API key laptop"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,9 +174,14 @@ func TestKeysRevokeByNameRefusesWhatItCannotPinDown(t *testing.T) {
 			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true},
 			{"id":"k2","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true}
 		]}`, "laptop", "revoke it by id"},
-		{"only an inactive key has the name", `{"keys":[
-			{"id":"k1","name":"old laptop","expiry":"2099-01-02T03:04:05+00:00","active":false}
-		]}`, "old laptop", "no API key"},
+		{"only a revoked key has the name", `{"keys":[
+			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":false}
+		]}`, "laptop", "already inactive"},
+		{"only an expired key has the name", `{"keys":[
+			{"id":"k1","name":"laptop","expiry":"2020-01-02T03:04:05+00:00","active":true}
+		]}`, "laptop", "already expired"},
+		{"an empty reference", `{"keys":[{"id":"k1","active":true}]}`, "", "say which key"},
+		{"a blank reference", `{"keys":[{"id":"k1","name":" ","active":true}]}`, " ", "say which key"},
 		{"no key has the name and it is not an id", twoKeys, "my laptop", "no API key"},
 	}
 	for _, tt := range tests {
@@ -219,5 +257,101 @@ func TestKeysRevokeNeedsExactlyOneID(t *testing.T) {
 		if _, _, err := runKeys(t, args...); err == nil {
 			t.Errorf("%v: accepted", args)
 		}
+	}
+}
+
+// A key's value pasted in place of its id must never be echoed, since stderr
+// often lands in CI logs, and must never reach the service.
+func TestKeysRevokeNeverEchoesAPastedSecret(t *testing.T) {
+	secret := strings.Repeat("ab12", 16)
+	for _, ref := range []string{"ospy_" + secret, "ospi_" + secret, "OSPY_" + secret, " ospy_" + secret} {
+		t.Run(strings.TrimSpace(ref)[:5], func(t *testing.T) {
+			seedLogin(t)
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				io.WriteString(w, twoKeys)
+			}))
+			defer srv.Close()
+
+			out, errOut, err := runKeys(t, "revoke", ref, "--url", srv.URL)
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if !strings.Contains(err.Error(), "ossprey keys list") {
+				t.Errorf("err %q should point at `ossprey keys list`", err)
+			}
+			for name, s := range map[string]string{"stdout": out, "stderr": errOut, "error": err.Error()} {
+				if strings.Contains(strings.ToLower(s), secret) {
+					t.Errorf("%s echoes the secret: %q", name, s)
+				}
+			}
+			if len(requests) != 0 {
+				t.Errorf("sent %v, want no request at all", requests)
+			}
+		})
+	}
+}
+
+// Every hint a keys command prints sends the user back to the server they
+// chose, so following it never acts on a different environment.
+func TestKeysHintsKeepAnExplicitURL(t *testing.T) {
+	seedLogin(t)
+	var deleted []string
+	empty := keysServer(t, `{"keys":[]}`, http.StatusOK, &deleted)
+	out, _, err := runKeys(t, "list", "--url", empty.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ossprey init --no-scan --url " + empty.URL; !strings.Contains(out, want) {
+		t.Errorf("empty list hint lacks %q:\n%s", want, out)
+	}
+
+	listed := keysServer(t, twoKeys, http.StatusOK, &deleted)
+	_, errOut, err := runKeys(t, "list", "--url", listed.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ossprey keys revoke <id or name> --url " + listed.URL; !strings.Contains(errOut, want) {
+		t.Errorf("revoke hint lacks %q:\n%s", want, errOut)
+	}
+
+	_, _, err = runKeys(t, "revoke", "my laptop", "--url", listed.URL)
+	if want := "ossprey keys list --url " + listed.URL; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want it to say %q", err, want)
+	}
+}
+
+// With OSSPREY_API_URL set and no --url, `keys list` and the `init` its hint
+// points to must reach the same server, so a key is never created on one
+// environment while the list shows another.
+func TestKeysAndInitReachTheSameServer(t *testing.T) {
+	seedLogin(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"id":"k","api_key":"ospy_x","name":"ci"}`)
+			return
+		}
+		io.WriteString(w, `{"keys":[]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("OSSPREY_API_URL", srv.URL)
+
+	out, _, err := runKeys(t, "list")
+	if err != nil {
+		t.Fatalf("keys list: %v", err)
+	}
+	if strings.Contains(out, "--url") {
+		t.Errorf("the hint should not repeat a URL the environment already sets:\n%s", out)
+	}
+	if _, _, err := runInit(t, t.TempDir(), "--no-scan"); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	want := []string{"GET /dashboard/v1/api-keys", "POST /dashboard/v1/api-keys"}
+	if strings.Join(requests, ",") != strings.Join(want, ",") {
+		t.Errorf("requests %v, want %v", requests, want)
 	}
 }

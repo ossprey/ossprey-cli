@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,19 +130,19 @@ func (e *APIError) Error() string {
 	case RefusalRole:
 		return fmt.Sprintf("request refused (%s): %s Your %s is still valid, so signing in again won't help. "+
 			"If you need this, ask an admin of your team.",
-			label, sentence(or(e.Message, "You do not have permission to do that.")), cred)
+			label, sentence(cmp.Or(e.Message, "You do not have permission to do that.")), cred)
 	case RefusalAccountRemoved:
 		return fmt.Sprintf("access removed (%s): %s Signing in again won't help. "+
 			"If you think this is a mistake, ask an admin of your team.",
-			label, sentence(or(e.Message, "Your organisation has removed your access to Ossprey.")))
+			label, sentence(cmp.Or(e.Message, "Your organisation has removed your access to Ossprey.")))
 	case RefusalOther:
-		return fmt.Sprintf("request refused (%s): %s", label, sentence(or(e.Message, "Ossprey refused this request.")))
+		return fmt.Sprintf("request refused (%s): %s", label, sentence(cmp.Or(e.Message, "Ossprey refused this request.")))
 	case RefusalKeyLimit:
 		return fmt.Sprintf("API key limit reached (%s): %s An admin of your team must free a key or raise the team's key limit "+
 			"before another can be created. `ossprey keys list` shows your own keys, and `ossprey keys revoke <id or name>` frees one of them.",
-			label, sentence(or(e.Message, "This organisation has reached its API key limit.")))
+			label, sentence(cmp.Or(e.Message, "This organisation has reached its API key limit.")))
 	}
-	return fmt.Sprintf("API error (status %d): %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("API error (%s): %s", label, e.Message)
 }
 
 // credentialRejected is the message for a credential the service did not
@@ -213,51 +214,27 @@ func (c *Client) apiText(s string) string {
 	return truncate(apitext.OneLine(c.scrub(s)), 300)
 }
 
-// authError turns a 401/403 into something a user can act on. The raw body is
-// a JSON envelope, so it is decoded rather than printed: its code tells an
-// expired credential from a role refusal, and its message says why.
-func (c *Client) authError(status int, body []byte) error {
-	return c.apiError(status, body)
-}
-
 // decodeErrorBody reads the service's error envelope
 // ({"status":"FAILED","error":...,"message":...,"code":...}), falling back to
 // the raw body for the message. Both come back safe to print.
 func decodeErrorBody(body []byte, scrub func(string) string) (code, msg string) {
-	var envelope struct {
-		Message string `json:"message"`
-		Error   string `json:"error"`
-		Code    string `json:"code"`
-		// The detail behind a generic message: a failed scan answers
-		// "Failed to process job" with the reason here.
-		Detail string `json:"error_message"`
-	}
+	// Field by field, so one field of an unexpected type does not cost the
+	// others: a refusal's code decides the advice the user gets.
+	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", truncate(apitext.OneLine(scrub(string(body))), 300)
 	}
-	code = truncate(apitext.OneLine(scrub(envelope.Code)), 64)
-	msg = or(envelope.Message, envelope.Error)
-	if envelope.Detail != "" && envelope.Detail != msg {
-		msg = strings.TrimSpace(strings.TrimSuffix(msg, ".") + ": " + envelope.Detail)
+	code = truncate(apitext.OneLine(scrub(rawString(envelope["code"]))), 64)
+	msg = cmp.Or(rawString(envelope["message"]), rawString(envelope["error"]))
+	// The detail behind a generic message: a failed scan answers "Failed to
+	// process job" with the reason in error_message.
+	if detail := rawString(envelope["error_message"]); detail != "" && detail != msg {
+		msg = strings.TrimSpace(strings.TrimSuffix(msg, ".") + ": " + detail)
 	}
 	if msg == "" && code == "" {
 		msg = string(body)
 	}
 	return code, truncate(apitext.OneLine(scrub(msg)), 300)
-}
-
-// apiErrorMessage extracts the user-facing message from an API error envelope,
-// falling back to the raw body, safe to print.
-func apiErrorMessage(body []byte) string {
-	_, msg := decodeErrorBody(body, func(s string) string { return s })
-	return msg
-}
-
-func or(s, fallback string) string {
-	if s != "" {
-		return s
-	}
-	return fallback
 }
 
 // sentence ends s with a full stop when it has no closing punctuation, so the

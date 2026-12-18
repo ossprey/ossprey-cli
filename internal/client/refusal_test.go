@@ -271,6 +271,22 @@ func TestCreateAPIKeyDropsAnUnsafeID(t *testing.T) {
 	}
 }
 
+func TestLooksLikeSecret(t *testing.T) {
+	for s, want := range map[string]bool{
+		"ospy_abc":                 true,
+		"OSPI_abc":                 true,
+		" ospy_abc ":               true,
+		"OSSPREY_API_KEY=ospy_abc": true,
+		"ci-tom-a1b2c3d4":          false,
+		"3f2b6c1e-9a4d-4e57":       false,
+		"":                         false,
+	} {
+		if got := LooksLikeSecret(s); got != want {
+			t.Errorf("LooksLikeSecret(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
 func TestValidKeyID(t *testing.T) {
 	for id, want := range map[string]bool{
 		"3f2b6c1e-9a4d-4e57-8b1a-2c3d4e5f6a7b": true,
@@ -557,5 +573,55 @@ func TestTruncatedRefusalKeepsItsCode(t *testing.T) {
 				t.Errorf("err = %v, want a role refusal", err)
 			}
 		})
+	}
+}
+
+// One field of an unexpected type must not cost the refusal its code, or a
+// role refusal turns into "sign in again".
+func TestMalformedFieldKeepsTheRefusalCode(t *testing.T) {
+	for name, body := range map[string]string{
+		"error is an object":  `{"code":"forbidden","message":"You do not have permission to do that.","error":{"x":1}}`,
+		"message is a number": `{"code":"account_removed","message":7}`,
+		"detail is a list":    `{"code":"forbidden","message":"No.","error_message":["a"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := mustNewBearer(t, "http://unused", "jwt")
+			err := c.apiError(http.StatusForbidden, []byte(body))
+			if err.Code == "" || err.Refusal() == RefusalCredential {
+				t.Errorf("lost the code: %+v (%v)", err, err.Refusal())
+			}
+		})
+	}
+}
+
+// Every refusal names the code the service sent.
+func TestEveryRefusalNamesItsCode(t *testing.T) {
+	for _, e := range []*APIError{
+		{StatusCode: 409, Code: "retry", Message: "Please try again."},
+		{StatusCode: 400, Code: "invalid_name", Message: "Bad name."},
+	} {
+		if !strings.Contains(e.Error(), e.Code) {
+			t.Errorf("%q lacks the code %q", e.Error(), e.Code)
+		}
+	}
+}
+
+// A success that is not the expected 201 is still decoded, never printed as an
+// error, since its body holds the new key.
+func TestCreateAPIKeyNeverPrintsASuccessBody(t *testing.T) {
+	const secret = "ospy_0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"id":"k1","api_key":"`+secret+`","name":"n"}`)
+	}))
+	defer srv.Close()
+	key, err := mustNewBearer(t, srv.URL, "jwt").CreateAPIKey(context.Background(), "n", time.Now().Add(time.Hour))
+	if err != nil {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error prints the key: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if key.Key != secret {
+		t.Errorf("key = %q", key.Key)
 	}
 }

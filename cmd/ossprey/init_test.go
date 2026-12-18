@@ -283,18 +283,17 @@ func TestGenerateKeyName(t *testing.T) {
 }
 
 func TestKeyOwnerIsAShortNameSafeFormOfTheLogin(t *testing.T) {
-	tests := []struct{ email, want string }{
-		{"tom@example.com", "tom"},
-		{"Tom.Franks+ci@example.com", "tomfrank"},
-		{"", ""},
+	subjectOnly := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"auth0|65a1b2c3"}`)) + ".y"
+	tests := []struct{ name, idToken, want string }{
+		{"email", idToken("tom@example.com"), "tom"},
+		{"email with punctuation", idToken("Tom.Franks+ci@example.com"), "tomfrank"},
+		{"no email", idToken(""), ""},
+		{"only an Auth0 subject", subjectOnly, ""},
 	}
 	for _, tt := range tests {
-		t.Run(tt.email, func(t *testing.T) {
-			t.Setenv("OSSPREY_CONFIG_DIR", t.TempDir())
-			payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"` + tt.email + `"}`))
-			if err := auth.Save(&auth.Credentials{IDToken: "h." + payload + ".s", AccessToken: "jwt"}); err != nil {
-				t.Fatal(err)
-			}
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			saveLogin(t, auth.Credentials{IDToken: tt.idToken, AccessToken: "jwt"})
 			if got := keyOwner(); got != tt.want {
 				t.Errorf("keyOwner() = %q, want %q", got, tt.want)
 			}

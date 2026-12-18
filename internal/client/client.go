@@ -396,7 +396,7 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		// Graded before err, so a rejected credential is named even when its
 		// response body never finished arriving.
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return 0, nil, c.authError(status, respBody)
+			return 0, nil, c.apiError(status, respBody)
 		}
 		if err != nil {
 			// A cancelled or expired context is not transient: retrying would
@@ -523,7 +523,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		// either way, so a blip here should cost a poll, not the verdict.
 		status, body, err := c.doPoll(req)
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return nil, "", c.authError(status, body)
+			return nil, "", c.apiError(status, body)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
