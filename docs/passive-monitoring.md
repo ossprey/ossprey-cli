@@ -67,7 +67,8 @@ in your account. That is what makes it safe to put somewhere an API key should
 never go — a shared CI config, a Dockerfile, a coding agent's settings, a
 dotfiles repo.
 
-Create one in the dashboard under **Ingest tokens**, then hand it out. Machines
+An admin of your team creates one in the dashboard under **Ingest tokens**,
+then hands it out. Machines
 using it need no login, no API key, and nothing to rotate.
 
 ```sh
@@ -114,8 +115,9 @@ Only Claude Code cloud sessions export a session id. A local Claude Code exports
   submission runs alongside the install instead, there is usually nothing left
   to wait for at all.
 - **A monitor id is a capability.** Anyone holding it can submit scans to your
-  account, which spends quota. It cannot read anything, but revoke it in the
-  dashboard if it leaks — deletion takes effect immediately.
+  account, which spends quota. It cannot read anything, but if it leaks, ask an
+  admin of your team to revoke it (in the dashboard, under Ingest tokens).
+  Deletion takes effect immediately.
 
 ---
 

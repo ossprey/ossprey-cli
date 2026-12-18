@@ -64,7 +64,7 @@ across a fleet without standing in front of anybody's work:
 
 --monitor is the one to hand out: the id only allows submitting scans, so it is
 safe to put in CI config and agent settings that you would never give a key to.
-Create one in the dashboard under Ingest tokens.
+An admin of your team creates one in the dashboard under Ingest tokens.
 
 Re-running without a mode keeps whichever mode is already installed, so an
 upgrade never silently starts blocking a fleet that chose not to. Use

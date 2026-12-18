@@ -14,7 +14,7 @@ Works with **Python**, **JavaScript** and **Rust** projects.
 
 ```console
 $ ossprey scan .
-No malware found. See your scans at https://dashboard.ossprey.com
+No malware found
 ```
 
 > **You need a free Ossprey account.** Sign up at
@@ -56,7 +56,7 @@ Prefer to do it by hand?
 
 ```sh
 ossprey login                       # interactive
-export OSSPREY_API_KEY=ospy_...     # or, for CI, a key from the dashboard
+export OSSPREY_API_KEY=ospy_...     # or, for CI, a key from `ossprey init --no-scan`
 ```
 
 More in [docs/init.md](docs/init.md).

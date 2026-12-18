@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +36,16 @@ import (
 var version = "0.0.0-dev"
 
 const defaultAPIURL = "https://api.ossprey.com"
+
+// apiURLUsage is the help text of the --url flag every API command shares.
+const apiURLUsage = "Ossprey API URL (or OSSPREY_API_URL env var)"
+
+// apiURLFromEnv is the API URL a command uses when it is not given --url:
+// OSSPREY_API_URL, else production. Every command resolves it here, so a hint
+// one command prints never sends the user to a different server.
+func apiURLFromEnv() string {
+	return cmp.Or(os.Getenv("OSSPREY_API_URL"), defaultAPIURL)
+}
 
 // scanTimeout resolves the whole-scan deadline from --timeout, else OSSPREY_SCAN_TIMEOUT, else none: an interactive scan has no external budget to beat.
 func scanTimeout(flag time.Duration) time.Duration {
@@ -125,6 +136,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newUpdateCmd())
 	root.AddCommand(newShimCmd())
 	root.AddCommand(newTrustCmd())
+	root.AddCommand(newKeysCmd())
 	root.AddCommand(newPrecommitCmdWithHooks())
 	for _, bin := range forward.Managers() {
 		root.AddCommand(newForwardCmd(bin))
@@ -384,7 +396,7 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noVersionLookup, "no-version-lookup", false, "don't query the registry to resolve unpinned dependencies; leave them versionless")
 	cmd.Flags().IntVar(&depth, "depth", 0, "read only this many directory levels: 1 is the scanned directory's own files (or OSSPREY_SCAN_DEPTH; 0 disables)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "give up cataloging after this long and emit what resolved (or OSSPREY_SCAN_TIMEOUT; 0 disables)")
-	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
+	cmd.Flags().StringVar(&apiURL, "url", apiURLFromEnv(), apiURLUsage)
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().BoolVar(&skipCI, "skip-ci", false, "skip the Ossprey scan entirely and exit 0 (or OSSPREY_SKIP_CI env var)")
 	cmd.Flags().BoolVar(&passive, "passive", false, "submit the scan for the dashboard without waiting for a verdict; always exits 0 (or OSSPREY_PASSIVE env var)")
@@ -532,7 +544,7 @@ func newCheckCmd() *cobra.Command {
 
 	cmd.Flags().StringVarP(&ecosystem, "eco-system", "e", "", "package ecosystem: pypi, npm, cargo or github (required)")
 	cmd.Flags().StringVar(&reportPath, "report", "", "write a JSON verdict report (verdict + findings) to file")
-	cmd.Flags().StringVar(&apiURL, "url", defaultAPIURL, "Ossprey API URL")
+	cmd.Flags().StringVar(&apiURL, "url", apiURLFromEnv(), apiURLUsage)
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var; optional after `ossprey login`)")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "fail on findings at or above this severity (Info, Low, Medium, High, Critical), overriding the account's floor for this run")
 	cmd.Flags().StringVar(&onTooLarge, "on-too-large", "", "what a package Ossprey could not verify (too large, or its analysis failed) does: warn (default), block or allow (or OSSPREY_ON_TOO_LARGE)")
@@ -555,10 +567,7 @@ func newForwardCmd(bin string) *cobra.Command {
 		Short:              "Check then forward to " + bin + " (blocks install on malware)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL := os.Getenv("OSSPREY_API_URL")
-			if apiURL == "" {
-				apiURL = defaultAPIURL
-			}
+			apiURL := apiURLFromEnv()
 			// Validated here for the same reason `scan` validates it: past this
 			// point passive mode's fail-open turns a typo into a warning, and a
 			// fleet reports nothing forever while every install exits 0. A
@@ -593,10 +602,7 @@ func newGitCmd() *cobra.Command {
 		Short:              "Check a public GitHub repo on clone/pull, then forward to git",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL := os.Getenv("OSSPREY_API_URL")
-			if apiURL == "" {
-				apiURL = defaultAPIURL
-			}
+			apiURL := apiURLFromEnv()
 			monitor := env.MonitorID()
 			if monitor != "" && !monitorpkg.ValidToken(monitor) {
 				return invalidMonitorErr(monitor)
@@ -624,10 +630,7 @@ func newBrewCmd() *cobra.Command {
 		Short:              "Check a formula's GitHub source repos on install, then forward to brew",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL := os.Getenv("OSSPREY_API_URL")
-			if apiURL == "" {
-				apiURL = defaultAPIURL
-			}
+			apiURL := apiURLFromEnv()
 			monitor := env.MonitorID()
 			if monitor != "" && !monitorpkg.ValidToken(monitor) {
 				return invalidMonitorErr(monitor)

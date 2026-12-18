@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ossprey/ossprey-cli/internal/auth"
 )
 
@@ -308,7 +310,12 @@ func storedDefaultLogin(t *testing.T) {
 
 func runInit(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	cmd := newInitCmd()
+	return runCmd(t, newInitCmd(), args...)
+}
+
+// runCmd runs cmd with args and returns what it wrote to each stream.
+func runCmd(t *testing.T, cmd *cobra.Command, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errb)

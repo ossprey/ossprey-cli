@@ -13,6 +13,7 @@ Every command, flag and credential the CLI understands.
 | [`ossprey shim install`](shims.md) | Put shims on `PATH` so installs are checked without the `ossprey` prefix. |
 | [`ossprey precommit`](precommit.md) | Git pre-commit hook: block commits that stage known-malicious packages. |
 | [`ossprey trust list\|add\|remove`](trust.md) | Manage trusted registries and npm scopes, whose packages are neither checked nor sent. |
+| [`ossprey keys list\|revoke <id or name>`](#api-keys) | List your API keys, or revoke one by id or name. Uses your login. |
 | [`ossprey login`](#authentication) | Browser login via Auth0. Stores tokens locally. |
 | [`ossprey whoami`](#authentication) | Show who the stored login belongs to. |
 | [`ossprey logout`](#authentication) | Remove the stored login. |
@@ -95,7 +96,7 @@ a `verdict`, only when the scan actually reached one.
 | -------- | --------------- | ------ |
 | `OSSPREY_API_KEY` | `--api-key` | API key. A stored `ossprey login` still wins. |
 | `API_KEY` | — | Legacy spelling of the above, lowest precedence. |
-| `OSSPREY_API_URL` | `--url` | Override the API URL. |
+| `OSSPREY_API_URL` | `--url` | Override the API URL, for every command that talks to the API. |
 | `OSSPREY_VERBOSE=1` | `-v` | Explain every warning, including a failed resolver's output. On the forwarders and shims, which parse no flags, it also turns on everything they print besides a malware block, a platform error or the one-line clean verdict: warnings, scan narration and informational findings. |
 | `OSSPREY_SKIP_CI=1` | `--skip-ci` | Kill switch: no scan runs at all. |
 | `OSSPREY_PASSIVE=1` | `--passive` | Observe-only: submit, never block or fail. |
@@ -104,7 +105,7 @@ a `verdict`, only when the scan actually reached one.
 | `OSSPREY_SCAN_DEPTH` | `--depth` | How many directory levels a project scan reads; `0` is the whole tree. Also the only way to change a [forwarder's](forwarder.md#what-is-checked) depth, which defaults to `1` unless the install reaches below the directory (a workspace root, a dependency named by local path); a requirements-file install ignores it. |
 | `OSSPREY_ON_TOO_LARGE` | `--on-too-large` | `warn` (default), `block` or `allow`: what a package the platform reports as too large to verify, or could not analyse, does. See [above](#packages-too-large-to-verify). |
 | `OSSPREY_RESOLVE_TIMEOUT` | — | Cap one uv/npm resolver invocation (default `2m`). |
-| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id and its result appears in the dashboard. |
+| `OSSPREY_VERDICT_TIMEOUT` | — | How long to wait for the API's verdict after submitting (default `15m`). On expiry the scan keeps running server-side; the error names the scan id. Re-running the same command later submits a new scan, which reuses what the first one already analysed. |
 | `OSSPREY_SCAN_CONCURRENCY` | — | How many catalogers run at once (default `8`). |
 | `OSSPREY_RESOLVE_LATEST=0` | `--no-version-lookup` | Don't resolve unpinned versions from the registry. |
 | `OSSPREY_CONFIG_DIR` | — | Where the stored login and `trust.json` live. |
@@ -132,7 +133,7 @@ ossprey scan [path] [flags]
 | `--no-version-lookup` | Don't query the registry to resolve unpinned dependencies; leave them versionless. |
 | `--depth <n>` | Read only `<n>` directory levels: `1` is the scanned directory's own files, `2` adds its immediate subdirectories. `0` (the default) reads the whole tree. So does a value over 256. Also settable as `OSSPREY_SCAN_DEPTH`; a typed `--depth 0` overrides it. |
 | `--timeout <dur>` | Give up cataloguing after this long and emit whatever resolved (or `OSSPREY_SCAN_TIMEOUT`). Off by default. |
-| `--url <url>` | Override the Ossprey API URL (default `https://api.ossprey.com`). |
+| `--url <url>` | Override the Ossprey API URL (default `OSSPREY_API_URL`, else `https://api.ossprey.com`). |
 | `--api-key <key>` | Provide the API key on the command line instead of an env var. |
 | `--fail-on <level>` | Fail on findings at or above `<level>` (`Info`, `Low`, `Medium`, `High`, `Critical`), overriding the account's floor for this run. |
 | `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does (see [above](#packages-too-large-to-verify)); overrides `OSSPREY_ON_TOO_LARGE`. Default `warn`. |
@@ -186,7 +187,7 @@ check exits `0` with `unscanned` set, as other ecosystems do.
 | Flag | Description |
 |------|-------------|
 | `-e, --eco-system <pypi\|npm\|cargo\|github>` | Package ecosystem (required). |
-| `--url <url>` | Override the Ossprey API URL. |
+| `--url <url>` | Override the Ossprey API URL (or `OSSPREY_API_URL`). |
 | `--api-key <key>` | API key (or env var). |
 | `--on-too-large <block\|warn\|allow>` | What a package too large to verify, or one the platform could not analyse, does; overrides `OSSPREY_ON_TOO_LARGE`. Default `warn`. |
 | `--dry-run-safe` | Skip the API; report an empty vulnerability list. |
@@ -217,9 +218,9 @@ reason the sign-in service gave. When your company removes your Ossprey access
 the stored login stops refreshing and `ossprey login` is refused, so ask your
 company's Ossprey admin.
 
-**API key (CI / non-interactive use).** Get a key at
-[dashboard.ossprey.com](https://dashboard.ossprey.com) and provide it via
-flag or env var.
+**API key (CI / non-interactive use).** Create one with
+`ossprey init --no-scan` (see [`init`](init.md)) and provide it via flag or
+env var.
 
 Credentials are resolved in order:
 
@@ -232,6 +233,22 @@ A logged-in session therefore wins over API keys exported in the shell; drop
 the login with `ossprey logout` (or pass `--api-key`) to force key auth. The
 credential also picks the API surface: JWTs call the `/dashboard/v1` routes,
 API keys the `/public/v1` routes — same endpoints, same behaviour.
+
+**When the API refuses a request**, the error says which kind of refusal it is,
+with the reason Ossprey gave:
+
+| Refusal | What it means | What to do |
+|---------|---------------|------------|
+| `login rejected` / `API key rejected` (a 401 or 403 with no code) | The credential is missing, expired or revoked. | Run `ossprey login`, or check `OSSPREY_API_KEY`. |
+| `login refused` / `API key refused` / `monitor id refused` (a 401 with a code, such as `sso_domain_mismatch`) | Ossprey will not accept this credential here, for the reason it gives. | Follow the reason in the message. |
+| `request refused` (403 `forbidden` or `dashboard_access_denied`) | The credential is fine, but your role in your team does not allow this. Signing in again does not help. | Ask an admin of your team if you need it. |
+| `access removed` (403 `account_removed`) | Your team removed your access to Ossprey. | Ask an admin of your team. |
+| `API key limit reached` (403 `key_limit`) | Your team has no API key slot left. | An admin must free a key or raise the team's key limit; revoking one of your own keys also frees one. |
+| `request refused` (any other coded 403, such as `legacy_key`) | Ossprey refused the request for the reason it gives. | Follow the reason in the message. |
+
+A member whose role is **Scan only** can scan with the CLI, the forwarders and
+shims, the git and brew wrappers and the pre-commit hook, and can create, list
+and revoke their own API keys, but cannot open the dashboard.
 
 `--local`, `--dry-run-safe` and `--dry-run-malicious` don't talk to the API
 and don't need credentials.
@@ -252,6 +269,16 @@ ossprey scan . --url https://api.qa.ossprey.com
 The Auth0 application behind the client ID must be a **Native** app with the
 **Device Code** and **Refresh Token** grants enabled, and the API must have
 **Allow Offline Access** on.
+
+## API keys
+
+`ossprey keys list` shows the API keys you created (id, name, dates and whether
+each still works). Key values are never shown again after creation.
+`ossprey keys revoke <id or name>` revokes one; anything still using it is refused from
+its next request. Both use your `ossprey login`, since an API key cannot manage
+API keys, and take `--url` (or `OSSPREY_API_URL`) like the other commands.
+
+To replace a key, follow [the steps in the init guide](init.md#getting-the-key-somewhere-useful).
 
 ---
 

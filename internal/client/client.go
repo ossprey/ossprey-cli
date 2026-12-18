@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ossprey/ossprey-cli/internal/monitor"
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
@@ -227,20 +228,6 @@ func sleepOrDone(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// authError turns a 401/403 into something a user can act on. The raw body is
-// a JSON blob naming no fix, and the credential could have come from any of
-// three places (see submit.NewClient), so the message names all of them.
-func (c *Client) authError(status int) error {
-	switch {
-	case c.IngestToken != "":
-		return fmt.Errorf("monitor id rejected (status %d): check the id passed to --monitor", status)
-	case c.BearerToken != "":
-		return fmt.Errorf("login rejected (status %d): your session is no longer valid, run `ossprey login` to sign in again", status)
-	default:
-		return fmt.Errorf("API key rejected (status %d): check OSSPREY_API_KEY (or --api-key), or run `ossprey login`", status)
-	}
-}
-
 type submitResponse struct {
 	SBOMID string `json:"sbom_id"`
 	ScanID string `json:"scan_id"`
@@ -409,7 +396,7 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		// Graded before err, so a rejected credential is named even when its
 		// response body never finished arriving.
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return 0, nil, c.authError(status)
+			return 0, nil, c.apiError(status, respBody)
 		}
 		if err != nil {
 			// A cancelled or expired context is not transient: retrying would
@@ -427,9 +414,9 @@ func (c *Client) postScan(ctx context.Context, mb ossbom.MiniBOM) (int, []byte, 
 		case status == http.StatusTooManyRequests:
 			return 0, nil, errors.New("rate limit exceeded")
 		case retryable(status):
-			lastErr = fmt.Errorf("submit failed (status %d): %s", status, truncate(string(respBody), 500))
+			lastErr = fmt.Errorf("submit failed (status %d): %s", status, c.bodyText(respBody))
 		default:
-			return 0, nil, fmt.Errorf("submit failed (status %d): %s", status, truncate(string(respBody), 500))
+			return 0, nil, fmt.Errorf("submit failed (status %d): %s", status, c.bodyText(respBody))
 		}
 	}
 
@@ -452,7 +439,9 @@ func (c *Client) doSubmit(req *http.Request) (int, []byte, error) {
 		// The status is returned alongside the error: it is the one thing that
 		// did arrive, and a 401 whose body failed to read is still a rejected
 		// credential, not a blip to retry.
-		return resp.StatusCode, nil, fmt.Errorf("submit: read response: %w", c.redact(err))
+		// What did arrive comes back too, so a refusal whose envelope arrived
+		// before the connection broke keeps its code.
+		return resp.StatusCode, body, fmt.Errorf("submit: read response: %w", c.redact(err))
 	}
 	return resp.StatusCode, body, nil
 }
@@ -468,7 +457,7 @@ func (c *Client) doPoll(req *http.Request) (int, []byte, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("poll status: read response: %w", c.redact(err))
+		return resp.StatusCode, body, fmt.Errorf("poll status: read response: %w", c.redact(err))
 	}
 	return resp.StatusCode, body, nil
 }
@@ -534,7 +523,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		// either way, so a blip here should cost a poll, not the verdict.
 		status, body, err := c.doPoll(req)
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return nil, "", c.authError(status)
+			return nil, "", c.apiError(status, body)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -551,7 +540,7 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 		}
 
 		if status != http.StatusOK && status != http.StatusAccepted {
-			err := fmt.Errorf("status poll failed (%d): %s", status, truncate(string(body), 500))
+			err := fmt.Errorf("status poll failed (%d): %s", status, c.bodyText(body))
 			if !retryable(status) {
 				return nil, "", err
 			}
@@ -575,13 +564,13 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 			}
 			return sr.Output, sr.FailingSeverityFloor, nil
 		case "SKIPPED":
-			msg := sr.Message
+			msg := c.apiText(sr.Message)
 			if msg == "" {
 				msg = skipMessage(sr.Output)
 			}
-			return nil, "", &ErrSkipped{Message: msg, ResetAt: sr.ResetAt}
+			return nil, "", &ErrSkipped{Message: msg, ResetAt: c.apiText(sr.ResetAt)}
 		case "FAILED":
-			msg := sr.Message
+			msg := c.apiText(sr.Message)
 			if msg == "" {
 				msg = "Scan failed"
 			}
@@ -597,9 +586,14 @@ func (c *Client) waitForCompletion(ctx context.Context, sbomID, scanID string) (
 	return nil, "", timedOut()
 }
 
+// truncate cuts s to at most n bytes, on a rune boundary so the result stays
+// valid UTF-8.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "..."
 }

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/ossprey/ossprey-cli/internal/alert"
 	"github.com/ossprey/ossprey-cli/internal/ansi"
 	"github.com/ossprey/ossprey-cli/internal/check"
+	"github.com/ossprey/ossprey-cli/internal/client"
 	"github.com/ossprey/ossprey-cli/internal/env"
 	"github.com/ossprey/ossprey-cli/internal/forward"
 	"github.com/ossprey/ossprey-cli/internal/gitscan"
@@ -240,16 +242,27 @@ func expand(ctx context.Context, opts Options, specs []check.Spec) []ossbom.Comp
 
 	var comps []ossbom.Component
 	failed := 0
+	// Each distinct refusal, in order: one kind must not hide another (an
+	// expired login on one repository, a role refusal on the next).
+	var refusals []string
 	for i := range specs {
 		if errs[i] != nil {
 			failed++
 			note("ossprey: could not read dependencies of %s (%v)\n", specs[i].Name, errs[i])
+			if client.RefusalOf(errs[i]) != client.RefusalNone && !slices.Contains(refusals, errs[i].Error()) {
+				refusals = append(refusals, errs[i].Error())
+			}
 			continue
 		}
 		comps = append(comps, out[i]...)
 	}
 	if failed > 0 {
 		fmt.Fprintf(errOut, "ossprey: warning: could not read the dependencies of %d of %d repositories; checking those repositories alone\n", failed, len(specs))
+	}
+	// Said even when quiet: a refusal will not clear on a retry, and must not
+	// read as repositories with nothing to expand.
+	for _, r := range refusals {
+		fmt.Fprintf(errOut, "ossprey: warning: Ossprey refused a dependency lookup: %s\n", r)
 	}
 	return comps
 }

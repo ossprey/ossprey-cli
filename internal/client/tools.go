@@ -11,7 +11,6 @@ import (
 
 	"github.com/anchore/packageurl-go"
 
-	"github.com/ossprey/ossprey-cli/internal/apitext"
 	"github.com/ossprey/ossprey-cli/internal/ossbom"
 )
 
@@ -41,9 +40,9 @@ func (c *Client) RepoSBOM(ctx context.Context, purl string) ([]ossbom.Component,
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, c.authError(resp.StatusCode)
+		return nil, c.apiError(resp.StatusCode, body)
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("repo sbom failed (status %d): %s", resp.StatusCode, truncate(apitext.OneLine(apiErrorMessage(body)), 200))
+		return nil, fmt.Errorf("repo sbom failed (status %d): %s", resp.StatusCode, truncate(c.bodyText(body), 200))
 	}
 	var out struct {
 		Components []struct {

@@ -41,6 +41,9 @@ type initEnv struct {
 	// keyStatus, when non-zero, is returned by the api-keys endpoint instead
 	// of 201, to exercise the fail-open path.
 	keyStatus int
+	// keyBody, when set, is the body sent with keyStatus (a service error
+	// envelope carrying a code, say).
+	keyBody string
 }
 
 func newInitEnv(t *testing.T, branch string) *initEnv {
@@ -71,11 +74,15 @@ func newInitEnv(t *testing.T, branch string) *initEnv {
 		e.mu.Lock()
 		e.keyNames = append(e.keyNames, body["name"])
 		e.keyAuth = append(e.keyAuth, r.Header.Get("Authorization"))
-		status := e.keyStatus
+		status, keyBody := e.keyStatus, e.keyBody
 		e.mu.Unlock()
 
 		if status != 0 {
 			w.WriteHeader(status)
+			if keyBody != "" {
+				io.WriteString(w, keyBody)
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]string{"message": "stub failure"})
 			return
 		}
@@ -387,6 +394,61 @@ func TestInitKeyFailureIsNonFatal(t *testing.T) {
 	}
 	if scanMount[0] != "/dashboard/v1" {
 		t.Errorf("scan mount: got %q, want /dashboard/v1 (the bearer route)", scanMount[0])
+	}
+}
+
+// keyLimitBody is the service's refusal when the team has no API key slot left.
+const keyLimitBody = `{"status":"FAILED","error":"This organisation has reached its API key limit.","message":"This organisation has reached its API key limit.","code":"key_limit"}`
+
+// When the user asked only for a key (--no-scan, or --key-stdout, which implies
+// no scan), a key that could not be created is the whole run failing: exit 2
+// with the service's reason, and nothing on stdout for a pipe to swallow as a
+// secret. The fail-open path above is for runs that still have a scan to give.
+func TestInitKeyFailureFailsWhenOnlyTheKeyWasAskedFor(t *testing.T) {
+	for _, flag := range []string{"--no-scan", "--key-stdout"} {
+		t.Run(flag, func(t *testing.T) {
+			e := newInitEnv(t, "main")
+			e.mu.Lock()
+			e.keyStatus, e.keyBody = http.StatusForbidden, keyLimitBody
+			e.mu.Unlock()
+
+			res := e.run(t, flag)
+			if res.exitCode != 2 {
+				t.Fatalf("exit %d, want 2\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+			}
+			assertContains(t, res.stderr, "could not create an API key")
+			assertContains(t, res.stderr, "free a key or raise the team's key limit")
+			if res.stdout != "" && flag == "--key-stdout" {
+				t.Errorf("stdout must stay empty for the pipe, got %q", res.stdout)
+			}
+			if strings.Contains(res.stdout+res.stderr, "dashboard.ossprey.com") {
+				t.Errorf("pointed a possibly Scan only user at the dashboard:\n%s%s", res.stdout, res.stderr)
+			}
+			e.mu.Lock()
+			scans := len(e.scanAuth)
+			e.mu.Unlock()
+			if scans != 0 {
+				t.Errorf("scanned %d times", scans)
+			}
+		})
+	}
+}
+
+// Init's guidance is CLI first: it names the key's id and the commands that
+// list and revoke keys, and never sends the user to the dashboard, which a
+// Scan only member cannot open.
+func TestInitGuidanceIsCLIFirst(t *testing.T) {
+	e := newInitEnv(t, "main")
+	res := e.run(t)
+	if res.exitCode != 0 {
+		t.Fatalf("exit %d\n%s%s", res.exitCode, res.stdout, res.stderr)
+	}
+	out := res.stdout + res.stderr
+	for _, want := range []string{"key-smoke", "ossprey keys revoke"} {
+		assertContains(t, out, want)
+	}
+	if strings.Contains(out, "dashboard.ossprey.com") {
+		t.Errorf("init sent the user to the dashboard:\n%s", out)
 	}
 }
 

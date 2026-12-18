@@ -136,7 +136,7 @@ package blocks whatever its grade. Anything we cannot grade blocks too.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&apiURL, "url", envOr("OSSPREY_API_URL", defaultAPIURL), "Ossprey API URL (or OSSPREY_API_URL env var)")
+	cmd.Flags().StringVar(&apiURL, "url", apiURLFromEnv(), apiURLUsage)
 	cmd.Flags().StringVar(&apiKey, "api-key", "", "Ossprey API key (or OSSPREY_API_KEY / API_KEY env var)")
 	cmd.Flags().StringVar(&onUnavailable, "on-unavailable", "", "what a package the lookup could not check does: warn (default), block or allow (or "+env.OnUnavailableEnv+")")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "report progress even when the commit is clean")
@@ -208,9 +208,29 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 	}
 
 	res, err := precommitCheckFn(ctx, apiURL, apiKey, purls)
+	partial := err != nil
 	if err != nil {
-		fmt.Fprintf(w, "ossprey: malware check unavailable (%v); allowing commit\n", err)
-		return 0
+		// A refusal (expired credential, role, removed access) fails open
+		// like any outage, but says so plainly: it is not a clean commit,
+		// and calling it "unavailable" would hide that it will not recover
+		// on its own.
+		refused := client.RefusalOf(err) != client.RefusalNone
+		if len(res.Malicious) == 0 && len(res.Unavailable) == 0 {
+			if refused {
+				fmt.Fprintf(w, "ossprey: warning: Ossprey refused the malware check, so this commit was not checked: %v; allowing commit\n", err)
+			} else {
+				fmt.Fprintf(w, "ossprey: malware check unavailable (%v); allowing commit\n", err)
+			}
+			return 0
+		}
+		// What earlier batches answered still counts below: malware blocks,
+		// and unavailable packages follow their policy. The failure only
+		// means the rest of the packages were not checked.
+		how := "the malware check failed"
+		if refused {
+			how = "Ossprey refused the malware check"
+		}
+		fmt.Fprintf(w, "ossprey: warning: %s part way, so some staged packages were not checked: %v\n", how, err)
 	}
 	hits := res.Malicious
 	// A hit below the floor is reported without blocking; at the default floor,
@@ -242,7 +262,9 @@ func runPrecommit(ctx context.Context, apiURL, apiKey, onUnavailable string, ver
 	if code := reportUnavailable(w, res.Unavailable, byPurl, onUnavailable, verbose, false); code != 0 {
 		return code
 	}
-	if verbose {
+	// After a partial failure nothing says how many were answered, so no
+	// count is claimed; the warning above already said what was not checked.
+	if verbose && !partial {
 		// An unavailable package is not counted as checked under any policy.
 		fmt.Fprintf(w, "ossprey: %d staged package(s) checked, none known-malicious\n", max(len(purls)-unchecked, 0))
 	}
@@ -355,11 +377,4 @@ func splitHitPurl(purl string) (string, string) {
 		return s[:i], s[i+1:]
 	}
 	return s, ""
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

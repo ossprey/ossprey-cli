@@ -30,7 +30,7 @@ $ ossprey init
 [1/3] Checking login...
 Already logged in as you@example.com.
 [2/3] Creating an API key...
-Created API key "ci-3f9a1c02" (expires 2027-08-14T09:15:00Z).
+Created API key "ci-you-3f9a1c02" (id 4b1e…, expires 2027-08-14T09:15:00Z).
 This is the only time it is shown — it cannot be retrieved later:
 
     ospy_...
@@ -40,12 +40,12 @@ Set it as OSSPREY_API_KEY wherever your scans run. For GitHub Actions:
 
 Treat it like a password. It stays in your terminal scrollback, so clear it
 when you're done, and don't pipe this command's output to a file or CI log.
-Lost it? Create another with `ossprey init`, and delete the unused one at
-https://dashboard.ossprey.com — where you can also revoke this one.
+Lost it? Create another with `ossprey init --no-scan`, check it works, then revoke
+this one with `ossprey keys revoke 4b1e…`. `ossprey keys list` shows all your keys.
 
 Run an example scan of this project now to check the key works? [Y/n] y
 [3/3] Scanning with your new API key...
-No malware found. See your scans at https://dashboard.ossprey.com
+No malware found.
 
 Next steps:
     Add `ossprey scan .` to your CI, with OSSPREY_API_KEY set to this key.
@@ -83,8 +83,8 @@ ossprey init --key-expiry 720h           # 30 days instead of the default year
 **Piping the key straight into a secret store**
 
 ```sh
-# GitHub — gh reads the secret value from stdin
-ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
+# GitHub: gh reads the secret value from stdin; store the key only if init succeeded
+KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
 
 # Into a shell variable (progress output goes to stderr, so discard it)
 KEY=$(ossprey init --key-stdout 2>/dev/null)
@@ -94,8 +94,12 @@ KEY=$(ossprey init --key-stdout 2>/dev/null)
 does — if yours doesn't, use command substitution, which strips it for you:
 
 ```sh
-some-tool set-secret OSSPREY_API_KEY "$(ossprey init --key-stdout 2>/dev/null)"
+KEY=$(ossprey init --key-stdout 2>/dev/null) && some-tool set-secret OSSPREY_API_KEY "$KEY"
 ```
+
+Check the exit status before using the key, as above: when key creation fails
+`init` exits `2` and prints nothing on stdout, but a pipe or a bare
+`"$(...)"` would still hand the next command an empty value.
 
 **Just authenticate**
 
@@ -113,7 +117,11 @@ ossprey init \
   --client-id <qa-app-client-id>
 
 # or via env vars
-OSSPREY_AUTH0_DOMAIN=auth.qa.ossprey.com ossprey init
+OSSPREY_API_URL=https://api.qa.ossprey.com \
+OSSPREY_AUTH0_DOMAIN=auth.qa.ossprey.com \
+OSSPREY_AUTH0_AUDIENCE=https://api.qa.ossprey.com \
+OSSPREY_AUTH0_CLIENT_ID=<qa-app-client-id> \
+  ossprey init
 
 # keep the login out of your real config dir
 OSSPREY_CONFIG_DIR=/tmp/ossprey-creds ossprey init
@@ -127,33 +135,46 @@ if you aren't already logged in.
 
 **The key is shown once and cannot be recovered** — the API stores only an
 HMAC hash of it, so neither the dashboard nor the CLI can show it again. If you
-lose it, create another and delete the old one.
+lose it, create another and revoke the old one with `ossprey keys revoke <id or name>`.
 
 For scripted setup, `--key-stdout` prints only the key on stdout (all progress
 output goes to stderr), so you can pipe it straight into a secret store without
 it ever touching your scrollback or disk:
 
 ```sh
-ossprey init --key-stdout | gh secret set OSSPREY_API_KEY
+KEY=$(ossprey init --key-stdout) && printf '%s' "$KEY" | gh secret set OSSPREY_API_KEY
 ```
 
 **Re-running creates another key.** Keys are shown only once, so the usual reason
 to re-run is that you didn't save the last one — that's the intended path. But
-your account is capped at 10 keys, so if you re-run often, pass `--no-key` or
-delete the unused keys in the dashboard. If key creation fails for any reason,
-`init` warns and still runs the scan (falling back to your login).
+your team has a key limit, so if you re-run often, pass `--no-key` or revoke the
+unused keys (`ossprey keys list`, then `ossprey keys revoke <id or name>`).
+
+If key creation fails, what happens depends on what you asked for. When a scan
+may still follow, `init` warns and carries on: the scan question is asked as
+usual, and a scan uses your login instead, so a key problem never costs you the
+scan. With `--no-scan` or
+`--key-stdout`, the key is the whole point of the run, so `init` exits `2` with
+the reason. With `--key-stdout`, stdout stays empty; check the exit status
+before storing what it printed (see the examples above). When your team has reached its key
+limit, an admin of your team must free a key or raise the limit; revoking one of
+your own unused keys also frees a slot.
+
+To replace a key that is about to expire, run `ossprey init --no-scan`, put the
+new key wherever the old one is used and check it works, then revoke the old one
+with `ossprey keys revoke <id or name>`.
 
 Flags:
 
 | Flag | Default | Purpose |
 |------|---------|---------|
-| `--key-name <name>` | generated (`ci-<random>`) | Name for the created API key (max 20 chars, no whitespace). |
+| `--key-name <name>` | generated (`ci-<owner>-<random>`, or `ci-<random>` when your login has no email) | Name for the created API key (max 20 chars, no whitespace). |
 | `--key-expiry <dur>` | `8760h` (1 year) | Lifetime of the created key. The API caps this at 2 years. |
 | `--no-key` | off | Don't create a key. The scan then uses your login. |
 | `--scan` | ask | Run the example scan without asking. |
 | `--no-scan` | ask | Skip the example scan without asking. |
 | `--key-stdout` | off | Print only the key on stdout, for piping. Implies no scan. |
-| `--url <url>` | `https://api.ossprey.com` | Ossprey API URL. |
+| `--url <url>` | `https://api.ossprey.com` | Ossprey API URL (or `OSSPREY_API_URL`). |
 | `--auth0-domain <host>` | `auth.ossprey.com` | Auth0 domain (or `OSSPREY_AUTH0_DOMAIN`). |
 | `--client-id <id>` | production app | Auth0 client ID (or `OSSPREY_AUTH0_CLIENT_ID`). |
 | `--audience <url>` | `https://api.ossprey.com` | Auth0 API audience (or `OSSPREY_AUTH0_AUDIENCE`). |
