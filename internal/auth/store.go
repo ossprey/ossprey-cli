@@ -43,25 +43,40 @@ func (c *Credentials) Valid() bool {
 // from the ID token's claims, or "" when unavailable. The payload is decoded
 // without signature verification — this is display-only, never authorization.
 func (c *Credentials) Identity() string {
-	parts := strings.Split(c.IDToken, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Email string `json:"email"`
-		Sub   string `json:"sub"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return ""
-	}
+	claims := c.idClaims()
 	if claims.Email != "" {
 		return claims.Email
 	}
 	return claims.Sub
+}
+
+// Email returns the ID token's email claim, or "" when it has none. Display
+// only, like Identity.
+func (c *Credentials) Email() string {
+	return c.idClaims().Email
+}
+
+type idClaims struct {
+	Email string `json:"email"`
+	Sub   string `json:"sub"`
+}
+
+// idClaims decodes the ID token's payload, or returns no claims when it is not
+// a well-formed token.
+func (c *Credentials) idClaims() idClaims {
+	var claims idClaims
+	parts := strings.Split(c.IDToken, ".")
+	if len(parts) != 3 {
+		return claims
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return claims
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return idClaims{}
+	}
+	return claims
 }
 
 // Path returns the credentials file location: $OSSPREY_CONFIG_DIR/credentials.json

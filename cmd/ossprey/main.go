@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,7 +44,7 @@ const apiURLUsage = "Ossprey API URL (or OSSPREY_API_URL env var)"
 // OSSPREY_API_URL, else production. Every command resolves it here, so a hint
 // one command prints never sends the user to a different server.
 func apiURLFromEnv() string {
-	return envOr("OSSPREY_API_URL", defaultAPIURL)
+	return cmp.Or(os.Getenv("OSSPREY_API_URL"), defaultAPIURL)
 }
 
 // scanTimeout resolves the whole-scan deadline from --timeout, else OSSPREY_SCAN_TIMEOUT, else none: an interactive scan has no external budget to beat.

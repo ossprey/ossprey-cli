@@ -117,7 +117,11 @@ ossprey init \
   --client-id <qa-app-client-id>
 
 # or via env vars
-OSSPREY_AUTH0_DOMAIN=auth.qa.ossprey.com ossprey init
+OSSPREY_API_URL=https://api.qa.ossprey.com \
+OSSPREY_AUTH0_DOMAIN=auth.qa.ossprey.com \
+OSSPREY_AUTH0_AUDIENCE=https://api.qa.ossprey.com \
+OSSPREY_AUTH0_CLIENT_ID=<qa-app-client-id> \
+  ossprey init
 
 # keep the login out of your real config dir
 OSSPREY_CONFIG_DIR=/tmp/ossprey-creds ossprey init
@@ -147,8 +151,9 @@ your team has a key limit, so if you re-run often, pass `--no-key` or revoke the
 unused keys (`ossprey keys list`, then `ossprey keys revoke <id or name>`).
 
 If key creation fails, what happens depends on what you asked for. When a scan
-may still follow, `init` warns and runs the scan anyway (falling back to your
-login), so a key problem never costs you the scan. With `--no-scan` or
+may still follow, `init` warns and carries on: the scan question is asked as
+usual, and a scan uses your login instead, so a key problem never costs you the
+scan. With `--no-scan` or
 `--key-stdout`, the key is the whole point of the run, so `init` exits `2` with
 the reason. With `--key-stdout`, stdout stays empty; check the exit status
 before storing what it printed (see the examples above). When your team has reached its key

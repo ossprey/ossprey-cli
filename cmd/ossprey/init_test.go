@@ -283,12 +283,15 @@ func TestGenerateKeyName(t *testing.T) {
 }
 
 func TestKeyOwnerIsAShortNameSafeFormOfTheLogin(t *testing.T) {
-	subjectOnly := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"auth0|65a1b2c3"}`)) + ".y"
+	subjectOnly := func(sub string) string {
+		return "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"`+sub+`"}`)) + ".y"
+	}
 	tests := []struct{ name, idToken, want string }{
 		{"email", idToken("tom@example.com"), "tom"},
 		{"email with punctuation", idToken("Tom.Franks+ci@example.com"), "tomfrank"},
 		{"no email", idToken(""), ""},
-		{"only an Auth0 subject", subjectOnly, ""},
+		{"only an Auth0 subject", subjectOnly("auth0|65a1b2c3"), ""},
+		{"only a subject holding an email", subjectOnly("samlp|acme|person@example.com"), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -428,7 +431,7 @@ func TestKeyFailureIsFatal(t *testing.T) {
 // a possibly Scan only user to the dashboard.
 func TestPrintKeyIsCLIFirst(t *testing.T) {
 	var out strings.Builder
-	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"})
+	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"}, apiURLFromEnv())
 	got := out.String()
 	for _, want := range []string{"key-123", "ospy_secret", "ossprey keys revoke key-123", "ossprey init --no-scan"} {
 		if !strings.Contains(got, want) {
@@ -440,11 +443,32 @@ func TestPrintKeyIsCLIFirst(t *testing.T) {
 	}
 }
 
+// Run against another server, every command init suggests targets that
+// server too, and CI is told which server to use.
+func TestInitGuidanceKeepsTheServer(t *testing.T) {
+	t.Setenv("OSSPREY_API_URL", "")
+	const qa = "https://api.qa.example"
+	var out strings.Builder
+	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"}, qa)
+	printNextStepsTo(&out, true, qa)
+	got := out.String()
+	for _, want := range []string{
+		"ossprey init --no-scan --url " + qa,
+		"ossprey keys revoke key-123 --url " + qa,
+		"ossprey keys list --url " + qa,
+		"OSSPREY_API_URL to " + qa,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // Key metadata is printed as it came over the wire, so it goes through
 // apitext; a key with no usable id points at `keys list` instead of a command.
 func TestPrintKeySanitisesMetadata(t *testing.T) {
 	var out strings.Builder
-	printKeyTo(&out, &client.APIKey{Name: "ci\nx", Key: "ospy_secret", Expiry: "2027\n\x1b[2Jforged"})
+	printKeyTo(&out, &client.APIKey{Name: "ci\nx", Key: "ospy_secret", Expiry: "2027\n\x1b[2Jforged"}, apiURLFromEnv())
 	got := out.String()
 	if strings.Contains(got, "\x1b") || strings.Contains(got, "2027\n") {
 		t.Errorf("metadata reached the terminal unsanitised:\n%q", got)

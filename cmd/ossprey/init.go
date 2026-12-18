@@ -153,7 +153,7 @@ key name.`,
 					fmt.Fprintf(logOut, "Created API key %s; written to stdout.\n", describeKey(key))
 					fmt.Fprintln(logOut, "It cannot be retrieved later — the API stores only a hash.")
 				} else {
-					printKeyTo(logOut, key)
+					printKeyTo(logOut, key, apiURL)
 				}
 			}
 
@@ -163,7 +163,7 @@ key name.`,
 			run, reason := wantScan(doScan, noScan, keyStdout)
 			if !run {
 				fmt.Fprintf(logOut, "[3/3] Skipping scan (%s)\n", reason)
-				printNextStepsTo(logOut, key != nil)
+				printNextStepsTo(logOut, key != nil, apiURL)
 				return nil
 			}
 			if key != nil {
@@ -174,7 +174,7 @@ key name.`,
 			if err := runFirstScan(ctx, path, apiURL, keyValue(key), tooLargePolicy); err != nil {
 				return err
 			}
-			printNextStepsTo(logOut, key != nil)
+			printNextStepsTo(logOut, key != nil, apiURL)
 			return nil
 		},
 	}
@@ -404,17 +404,14 @@ const maxOwnerInName = 8
 
 // keyOwner returns a short, name-safe form of the signed-in person's email
 // address (its part before the @, lower case, letters and digits only), or ""
-// when the stored login does not hold an email. An Auth0 subject is not used:
-// it means nothing to the team reading the name.
+// when the stored login does not hold an email. The Auth0 subject is never
+// used: it means nothing to the team reading the name.
 func keyOwner() string {
 	creds, err := auth.Load()
 	if err != nil {
 		return ""
 	}
-	local, _, isEmail := strings.Cut(creds.Identity(), "@")
-	if !isEmail {
-		return ""
-	}
+	local, _, _ := strings.Cut(creds.Email(), "@")
 	var b strings.Builder
 	for _, r := range strings.ToLower(local) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -439,7 +436,7 @@ func keyValue(key *client.APIKey) string {
 // printKeyTo shows the created key once, with the handling advice it warrants.
 // The guidance stays CI-agnostic: init doesn't know or care whether the key is
 // destined for GitHub Actions, GitLab, Jenkins or a shell profile.
-func printKeyTo(out io.Writer, key *client.APIKey) {
+func printKeyTo(out io.Writer, key *client.APIKey, apiURL string) {
 	fmt.Fprintf(out, "Created API key %s.\n", describeKey(key))
 	// Not a stylistic warning: the API stores only an HMAC of the key, so this
 	// really is the only time the plaintext exists anywhere.
@@ -451,11 +448,12 @@ func printKeyTo(out io.Writer, key *client.APIKey) {
 	// because scrollback and piped logs outlive the session.
 	fmt.Fprintln(out, "\nTreat it like a password. It stays in your terminal scrollback, so clear it")
 	fmt.Fprintln(out, "when you're done, and don't pipe this command's output to a file or CI log.")
-	fmt.Fprintln(out, "Lost it? Create another with `ossprey init --no-scan`, check it works, then revoke")
+	fmt.Fprintf(out, "Lost it? Create another with `%s`, check it works, then revoke\n", withURL("ossprey init --no-scan", apiURL))
+	list := withURL("ossprey keys list", apiURL)
 	if key.ID != "" {
-		fmt.Fprintf(out, "this one with `ossprey keys revoke %s`. `ossprey keys list` shows all your keys.\n", key.ID)
+		fmt.Fprintf(out, "this one with `%s`. `%s` shows all your keys.\n", withURL("ossprey keys revoke "+key.ID, apiURL), list)
 	} else {
-		fmt.Fprintln(out, "this one with `ossprey keys revoke <id or name>`; `ossprey keys list` shows both.")
+		fmt.Fprintf(out, "this one with `%s`; `%s` shows both.\n", withURL("ossprey keys revoke <id or name>", apiURL), list)
 	}
 	fmt.Fprintln(out)
 }
@@ -473,10 +471,14 @@ func describeKey(key *client.APIKey) string {
 
 // printNextStepsTo points at what init deliberately does not do for the user:
 // wiring CI (it can't know which CI) and installing the machine-wide
-// protections, which change behaviour outside this project.
-func printNextStepsTo(out io.Writer, haveKey bool) {
+// protections, which change behaviour outside this project. CI does not share
+// this shell's environment, so a server other than production is named there.
+func printNextStepsTo(out io.Writer, haveKey bool, apiURL string) {
 	fmt.Fprintln(out, "\nNext steps:")
-	if haveKey {
+	switch {
+	case haveKey && apiURL != defaultAPIURL:
+		fmt.Fprintf(out, "    Add `ossprey scan .` to your CI, with OSSPREY_API_KEY set to this key and OSSPREY_API_URL to %s.\n", apitext.OneLine(apiURL))
+	case haveKey:
 		fmt.Fprintln(out, "    Add `ossprey scan .` to your CI, with OSSPREY_API_KEY set to this key.")
 	}
 	fmt.Fprintln(out, "    ossprey shim install         # check every npm/pip install on this machine")

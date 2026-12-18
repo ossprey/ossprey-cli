@@ -240,6 +240,7 @@ with the reason Ossprey gave:
 | Refusal | What it means | What to do |
 |---------|---------------|------------|
 | `login rejected` / `API key rejected` (401, or a 403 with no code) | The credential is missing, expired or revoked. | Run `ossprey login`, or check `OSSPREY_API_KEY`. |
+| `login refused` (a 401 with a code, such as `sso_domain_mismatch`) | Ossprey will not sign you in this way, for the reason it gives. | Follow the reason in the message. |
 | `request refused` (403 `forbidden` or `dashboard_access_denied`) | The credential is fine, but your role in your team does not allow this. Signing in again does not help. | Ask an admin of your team if you need it. |
 | `access removed` (403 `account_removed`) | Your team removed your access to Ossprey. | Ask an admin of your team. |
 | `API key limit reached` (403 `key_limit`) | Your team has no API key slot left. | An admin must free a key or raise the team's key limit; revoking one of your own keys also frees one. |

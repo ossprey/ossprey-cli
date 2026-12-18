@@ -121,10 +121,10 @@ func (e *APIError) Error() string {
 	}
 	switch e.Refusal() {
 	case RefusalCredential:
-		if e.Code != "" && e.Message != "" {
+		if e.Code != "" {
 			// A coded 401 is a sign-in the service will not serve (an SSO
 			// rule, say); its own message says why better than we can.
-			return fmt.Sprintf("%s refused (%s): %s", cred, label, sentence(e.Message))
+			return fmt.Sprintf("%s refused (%s): %s", cred, label, sentence(cmp.Or(e.Message, "Ossprey refused this sign-in.")))
 		}
 		return credentialRejected(cred, e.StatusCode)
 	case RefusalRole:
@@ -228,8 +228,12 @@ func decodeErrorBody(body []byte, scrub func(string) string) (code, msg string) 
 	msg = cmp.Or(rawString(envelope["message"]), rawString(envelope["error"]))
 	// The detail behind a generic message: a failed scan answers "Failed to
 	// process job" with the reason in error_message.
-	if detail := rawString(envelope["error_message"]); detail != "" && detail != msg {
-		msg = strings.TrimSpace(strings.TrimSuffix(msg, ".") + ": " + detail)
+	switch detail := rawString(envelope["error_message"]); {
+	case detail == "" || detail == msg:
+	case msg == "":
+		msg = detail
+	default:
+		msg = strings.TrimSuffix(msg, ".") + ": " + detail
 	}
 	if msg == "" && code == "" {
 		msg = string(body)

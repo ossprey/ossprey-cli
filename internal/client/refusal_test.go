@@ -580,17 +580,30 @@ func TestTruncatedRefusalKeepsItsCode(t *testing.T) {
 // role refusal turns into "sign in again".
 func TestMalformedFieldKeepsTheRefusalCode(t *testing.T) {
 	for name, body := range map[string]string{
-		"error is an object":  `{"code":"forbidden","message":"You do not have permission to do that.","error":{"x":1}}`,
-		"message is a number": `{"code":"account_removed","message":7}`,
-		"detail is a list":    `{"code":"forbidden","message":"No.","error_message":["a"]}`,
+		"error is an object":      `{"code":"forbidden","message":"You do not have permission to do that.","error":{"x":1}}`,
+		"message is a number":     `{"code":"account_removed","message":7}`,
+		"detail is a list":        `{"code":"forbidden","message":"No.","error_message":["a"]}`,
+		"401 message is a number": `{"code":"sso_domain_mismatch","message":7}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := mustNewBearer(t, "http://unused", "jwt")
-			err := c.apiError(http.StatusForbidden, []byte(body))
-			if err.Code == "" || err.Refusal() == RefusalCredential {
-				t.Errorf("lost the code: %+v (%v)", err, err.Refusal())
+			status := http.StatusForbidden
+			if strings.HasPrefix(name, "401") {
+				status = http.StatusUnauthorized
+			}
+			err := c.apiError(status, []byte(body))
+			if err.Code == "" || !strings.Contains(err.Error(), err.Code) || strings.Contains(err.Error(), "ossprey login") {
+				t.Errorf("lost the code: %v", err)
 			}
 		})
+	}
+}
+
+// Detail alone is the message, with no stray separator in front of it.
+func TestDetailAloneIsTheMessage(t *testing.T) {
+	_, msg := decodeErrorBody([]byte(`{"error_message":"Invalid key name."}`), func(s string) string { return s })
+	if msg != "Invalid key name." {
+		t.Errorf("msg = %q", msg)
 	}
 }
 
@@ -599,6 +612,9 @@ func TestEveryRefusalNamesItsCode(t *testing.T) {
 	for _, e := range []*APIError{
 		{StatusCode: 409, Code: "retry", Message: "Please try again."},
 		{StatusCode: 400, Code: "invalid_name", Message: "Bad name."},
+		{StatusCode: 401, Code: "sso_domain_mismatch"},
+		{StatusCode: 403, Code: "forbidden"},
+		{StatusCode: 403, Code: "legacy_key"},
 	} {
 		if !strings.Contains(e.Error(), e.Code) {
 			t.Errorf("%q lacks the code %q", e.Error(), e.Code)

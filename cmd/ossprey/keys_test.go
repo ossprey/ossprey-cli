@@ -48,27 +48,26 @@ func TestKeysList(t *testing.T) {
 	if gotAuth != "Bearer stored-token" {
 		t.Errorf("auth: %q", gotAuth)
 	}
-	rows := map[string]string{}
+	rows := map[string][]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if f := strings.Fields(line); len(f) > 0 {
-			rows[f[0]] = line
+			rows[f[0]] = f
 		}
 	}
-	for id, want := range map[string][]string{
-		"ID":     {"NAME", "CREATED", "EXPIRES", "LAST USED", "STATUS"},
-		"k-live": {"ci-a1", "2026-01-02", "2099-01-02", "2026-12-01"},
-		"k-old":  {"never"},
-		"k-off":  {},
-		"k-odd":  {"odd"},
+	// Each row's last two columns are LAST USED and STATUS.
+	for id, want := range map[string][2]string{
+		"k-live": {"2026-12-01", "active"},
+		"k-old":  {"never", "expired"},
+		"k-off":  {"unknown", "inactive"},
+		"k-odd":  {"unknown", "unknown"},
 	} {
-		if _, ok := rows[id]; !ok {
-			t.Errorf("no row for %s:\n%s", id, out)
+		f := rows[id]
+		if len(f) < 3 || [2]string{f[len(f)-2], f[len(f)-1]} != want {
+			t.Errorf("row %s = %v, want last used and status %v", id, f, want)
 		}
-		for _, w := range want {
-			if !strings.Contains(rows[id], w) {
-				t.Errorf("row %s lacks %q: %q", id, w, rows[id])
-			}
-		}
+	}
+	if f := rows["k-live"]; len(f) != 6 || f[1] != "ci-a1" || f[2] != "2026-01-02" || f[3] != "2099-01-02" {
+		t.Errorf("k-live row = %v", f)
 	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a key name reached the terminal unsanitised:\n%q", out)
@@ -138,7 +137,10 @@ const twoKeys = `{"keys":[
 	{"id":"k-live","name":"ci-tom-a1","expiry":"2099-01-02T03:04:05+00:00","active":true},
 	{"id":"k-gone","name":"ci-tom-b2","expiry":"2099-01-02T03:04:05+00:00","active":false},
 	{"id":"k-old","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":false},
-	{"id":"k-new","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true}
+	{"id":"k-new","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true},
+	{"id":"k-desk-old","name":"desktop","expiry":"2020-01-02T03:04:05+00:00","active":true},
+	{"id":"k-desk","name":"desktop","expiry":"2099-01-02T03:04:05+00:00","active":true},
+	{"id":"k-unknown","name":"old-ci","expiry":"2099-01-02T03:04:05+00:00"}
 ]}`
 
 func TestKeysRevoke(t *testing.T) {
@@ -147,6 +149,8 @@ func TestKeysRevoke(t *testing.T) {
 		{"by name", "ci-tom-a1", "/dashboard/v1/api-keys/k-live", "Revoked API key ci-tom-a1"},
 		{"an id not in your list goes to the service", "k-teammate", "/dashboard/v1/api-keys/k-teammate", "Revoked"},
 		{"by name, past a revoked key of the same name", "laptop", "/dashboard/v1/api-keys/k-new", "Revoked API key laptop"},
+		{"by name, past an expired key of the same name", "desktop", "/dashboard/v1/api-keys/k-desk", "Revoked API key desktop"},
+		{"by name, a key whose status is unknown", "old-ci", "/dashboard/v1/api-keys/k-unknown", "Revoked API key old-ci"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,6 +177,10 @@ func TestKeysRevokeByNameRefusesWhatItCannotPinDown(t *testing.T) {
 		{"two live keys share the name", `{"keys":[
 			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true},
 			{"id":"k2","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true}
+		]}`, "laptop", "revoke it by id"},
+		{"a live key and one of unknown status share the name", `{"keys":[
+			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":true},
+			{"id":"k2","name":"laptop","expiry":"2099-01-02T03:04:05+00:00"}
 		]}`, "laptop", "revoke it by id"},
 		{"only a revoked key has the name", `{"keys":[
 			{"id":"k1","name":"laptop","expiry":"2099-01-02T03:04:05+00:00","active":false}
