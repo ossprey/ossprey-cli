@@ -124,7 +124,7 @@ func (e *APIError) Error() string {
 		if e.Code != "" {
 			// A coded 401 is a sign-in the service will not serve (an SSO
 			// rule, say); its own message says why better than we can.
-			return fmt.Sprintf("%s refused (%s): %s", cred, label, sentence(cmp.Or(e.Message, "Ossprey refused this sign-in.")))
+			return fmt.Sprintf("%s refused (%s): %s", cred, label, sentence(cmp.Or(e.Message, "Ossprey refused this request.")))
 		}
 		return credentialRejected(cred, e.StatusCode)
 	case RefusalRole:

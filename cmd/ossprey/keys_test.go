@@ -69,6 +69,12 @@ func TestKeysList(t *testing.T) {
 	if f := rows["k-live"]; len(f) != 6 || f[1] != "ci-a1" || f[2] != "2026-01-02" || f[3] != "2099-01-02" {
 		t.Errorf("k-live row = %v", f)
 	}
+	if got := strings.Join(rows["ID"], " "); got != "ID NAME CREATED EXPIRES LAST USED STATUS" {
+		t.Errorf("headings = %q", got)
+	}
+	if f := rows["k-off"]; len(f) < 2 || !strings.HasPrefix(f[1], "evil") {
+		t.Errorf("k-off row = %v", f)
+	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a key name reached the terminal unsanitised:\n%q", out)
 	}
@@ -301,6 +307,19 @@ func TestKeysRevokeNeverEchoesAPastedSecret(t *testing.T) {
 	}
 }
 
+func TestShellArg(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.qa.ossprey.com":     "https://api.qa.ossprey.com",
+		"http://127.0.0.1:8080/v1":       "http://127.0.0.1:8080/v1",
+		"https://api.test/?tenant=a&x=1": `'https://api.test/?tenant=a&x=1'`,
+		"https://api.test/it's":          `'https://api.test/it'\''s'`,
+	} {
+		if got := shellArg(in); got != want {
+			t.Errorf("shellArg(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
 // Every hint a keys command prints sends the user back to the server they
 // chose, so following it never acts on a different environment.
 func TestKeysHintsKeepAnExplicitURL(t *testing.T) {
@@ -352,8 +371,10 @@ func TestKeysAndInitReachTheSameServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("keys list: %v", err)
 	}
-	if strings.Contains(out, "--url") {
-		t.Errorf("the hint should not repeat a URL the environment already sets:\n%s", out)
+	// The hint names the server: the shell that follows it may not have the
+	// variable set.
+	if want := "--url " + srv.URL; !strings.Contains(out, want) {
+		t.Errorf("hint lacks %q:\n%s", want, out)
 	}
 	if _, _, err := runInit(t, t.TempDir(), "--no-scan"); err != nil {
 		t.Fatalf("init: %v", err)

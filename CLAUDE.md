@@ -110,8 +110,8 @@ Windows resolves it under `%LOCALAPPDATA%`.
    retrieving. Init's guidance never points at the dashboard: a Scan only member
    cannot open it, so every hint names the CLI command instead. Every command
    resolves the API URL the same way (`--url`, else `OSSPREY_API_URL`, else
-   production, via `apiURLFromEnv`), and a hint carries `--url` when the run
-   targets another server (`withURL`), so following it never acts on a
+   production, via `apiURLFromEnv`), and a hint carries `--url` whenever the run
+   targets a server other than production (`withURL`), so following it never acts on a
    different environment. `keys revoke` refuses anything shaped like a secret
    (`client.LooksLikeSecret`) before any request, and never echoes it.
 

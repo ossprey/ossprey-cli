@@ -579,21 +579,22 @@ func TestTruncatedRefusalKeepsItsCode(t *testing.T) {
 // One field of an unexpected type must not cost the refusal its code, or a
 // role refusal turns into "sign in again".
 func TestMalformedFieldKeepsTheRefusalCode(t *testing.T) {
-	for name, body := range map[string]string{
-		"error is an object":      `{"code":"forbidden","message":"You do not have permission to do that.","error":{"x":1}}`,
-		"message is a number":     `{"code":"account_removed","message":7}`,
-		"detail is a list":        `{"code":"forbidden","message":"No.","error_message":["a"]}`,
-		"401 message is a number": `{"code":"sso_domain_mismatch","message":7}`,
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"error is an object":      {403, `{"code":"forbidden","message":"You do not have permission to do that.","error":{"x":1}}`, "You do not have permission to do that."},
+		"message is a number":     {403, `{"code":"account_removed","message":7}`, "removed your access"},
+		"detail is a list":        {403, `{"code":"forbidden","message":"No.","error_message":["a"]}`, "No."},
+		"401 message is a number": {401, `{"code":"sso_domain_mismatch","message":7}`, "Ossprey refused this request."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := mustNewBearer(t, "http://unused", "jwt")
-			status := http.StatusForbidden
-			if strings.HasPrefix(name, "401") {
-				status = http.StatusUnauthorized
-			}
-			err := c.apiError(status, []byte(body))
-			if err.Code == "" || !strings.Contains(err.Error(), err.Code) || strings.Contains(err.Error(), "ossprey login") {
-				t.Errorf("lost the code: %v", err)
+			err := c.apiError(tc.status, []byte(tc.body))
+			msg := err.Error()
+			if err.Code == "" || !strings.Contains(msg, err.Code) || !strings.Contains(msg, tc.want) || strings.Contains(msg, "ossprey login") {
+				t.Errorf("lost the code or message: %v", err)
 			}
 		})
 	}

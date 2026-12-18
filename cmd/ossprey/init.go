@@ -411,7 +411,10 @@ func keyOwner() string {
 	if err != nil {
 		return ""
 	}
-	local, _, _ := strings.Cut(creds.Email(), "@")
+	local, _, isEmail := strings.Cut(creds.Email(), "@")
+	if !isEmail {
+		return ""
+	}
 	var b strings.Builder
 	for _, r := range strings.ToLower(local) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {

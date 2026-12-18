@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -140,14 +141,26 @@ func resolveKey(ctx context.Context, c *client.Client, ref, list string) (string
 	return "", fmt.Errorf("no API key %q of yours to revoke; `%s` shows your keys", apitext.OneLine(ref), list)
 }
 
-// withURL adds --url to a suggested command when this run targets a server
-// other than the one the command would reach without it, so following the
-// hint acts on the same environment.
+// withURL adds --url to a suggested command whenever this run targets a
+// server other than production, so following the hint acts on the same
+// environment even in a shell where OSSPREY_API_URL is not set.
 func withURL(command, apiURL string) string {
-	if apiURL == apiURLFromEnv() {
+	if apiURL == defaultAPIURL {
 		return command
 	}
-	return command + " --url " + apitext.OneLine(apiURL)
+	return command + " --url " + shellArg(apitext.OneLine(apiURL))
+}
+
+// plainArg is text a shell reads as one word as it stands.
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellArg quotes s for a suggested shell command when it holds anything a
+// shell would act on (a ? or & in a URL, say).
+func shellArg(s string) string {
+	if plainArg.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // keysClient builds a bearer client from the stored login, refreshing it when

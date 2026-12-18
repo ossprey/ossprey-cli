@@ -292,6 +292,7 @@ func TestKeyOwnerIsAShortNameSafeFormOfTheLogin(t *testing.T) {
 		{"no email", idToken(""), ""},
 		{"only an Auth0 subject", subjectOnly("auth0|65a1b2c3"), ""},
 		{"only a subject holding an email", subjectOnly("samlp|acme|person@example.com"), ""},
+		{"an email claim that is not an address", idToken("tom"), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -431,7 +432,7 @@ func TestKeyFailureIsFatal(t *testing.T) {
 // a possibly Scan only user to the dashboard.
 func TestPrintKeyIsCLIFirst(t *testing.T) {
 	var out strings.Builder
-	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"}, apiURLFromEnv())
+	printKeyTo(&out, &client.APIKey{ID: "key-123", Name: "ci-a1", Key: "ospy_secret", Expiry: "2027-01-01"}, defaultAPIURL)
 	got := out.String()
 	for _, want := range []string{"key-123", "ospy_secret", "ossprey keys revoke key-123", "ossprey init --no-scan"} {
 		if !strings.Contains(got, want) {
@@ -468,7 +469,7 @@ func TestInitGuidanceKeepsTheServer(t *testing.T) {
 // apitext; a key with no usable id points at `keys list` instead of a command.
 func TestPrintKeySanitisesMetadata(t *testing.T) {
 	var out strings.Builder
-	printKeyTo(&out, &client.APIKey{Name: "ci\nx", Key: "ospy_secret", Expiry: "2027\n\x1b[2Jforged"}, apiURLFromEnv())
+	printKeyTo(&out, &client.APIKey{Name: "ci\nx", Key: "ospy_secret", Expiry: "2027\n\x1b[2Jforged"}, defaultAPIURL)
 	got := out.String()
 	if strings.Contains(got, "\x1b") || strings.Contains(got, "2027\n") {
 		t.Errorf("metadata reached the terminal unsanitised:\n%q", got)
