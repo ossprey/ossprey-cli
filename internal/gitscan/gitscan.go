@@ -68,8 +68,8 @@ type Repo struct {
 
 func (r Repo) String() string { return r.Owner + "/" + r.Name }
 
-// Silent by default, like the package forwarders: only a malware block and a
-// failure to check print; everything else is behind OSSPREY_VERBOSE. git's own
+// Silent by default, like the package forwarders: only a verdict, an
+// accepted passive submission and a failure to check print; everything else is behind OSSPREY_VERBOSE. git's own
 // output is untouched.
 
 // note prints a line of narration, shown only when verbose.
@@ -140,7 +140,7 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			fmt.Fprintf(errOut, "ossprey: warning: could not post scan of %s (%v)\n", repo, err)
 		} else {
-			note("ossprey: scan of %s posted to the Ossprey dashboard (passive)\n", repo)
+			fmt.Fprintf(errOut, "ossprey: scan of %s submitted, not waiting for a verdict; results will appear in the Ossprey dashboard (passive)\n", repo)
 		}
 		return execErr
 	}

@@ -348,7 +348,9 @@ platform scanned none of the packages, there is no verdict line.
 The verdict is ossprey's last line, not the terminal's: the forwarder replaces
 itself with the manager once the check passes, so it cannot print after the
 manager finishes. An install that was not checked (no dependencies found,
-`skip-ci`, a passive scan) prints no verdict, since there is none to give.
+`skip-ci`, a passive scan) prints no verdict, since there is none to give. A
+passive install prints one line saying its scan was submitted instead (see
+[reading a passive log](passive-monitoring.md#what-a-passive-install-prints)).
 
 Otherwise a forwarder speaks only for a malware block (below) or a platform
 error — the API refusing a credential, a passive scan that could not be
@@ -392,8 +394,7 @@ unavailable) follows the same `OSSPREY_ON_TOO_LARGE` policy, on a `<pkg>:<ver>
 blocked line, `a package Ossprey could not verify was not installed`.
 
 Set `OSSPREY_VERBOSE=1` for everything else: why an install
-was not checked (`skip-ci set`, `found no dependencies to check`, a passive
-`scan posted`), what is being scanned, collected warnings (packages that could not be resolved, trusted packages
+was not checked (`skip-ci set`, `found no dependencies to check`), what is being scanned, collected warnings (packages that could not be resolved, trusted packages
 left out), informational findings, the progress line in a CI log, and the
 update notice.
 

@@ -231,6 +231,9 @@ func TestRun_PassiveSubmitsAfterGit(t *testing.T) {
 	if strings.Join(order, ",") != "git,submit" || len(c.execs) != 1 || len(c.handoffs) != 0 || !c.checks[0].SubmitOnly {
 		t.Errorf("order = %v, submitOnly = %v", order, c.checks[0].SubmitOnly)
 	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "scan of o/pub submitted, not waiting for a verdict") {
+		t.Errorf("an accepted submission was silent: %q", out)
+	}
 }
 
 // Under the opt-in block policy a repo too large to verify is refused.

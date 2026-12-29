@@ -1273,8 +1273,25 @@ func reportPassive(opts Options, sbom *ossbom.SBOM, err error) {
 		// nothing from.
 		note("ossprey: found no dependencies to report; nothing posted (%s)\n", mode)
 	default:
-		note("ossprey: scan posted to the Ossprey dashboard; the install was not blocked (%s)\n", mode)
+		n := 0
+		if sbom != nil {
+			n = len(sbom.Components)
+		}
+		fmt.Fprintf(errOut, "ossprey: %s (%s)\n", SubmittedLine(n), mode)
 	}
+}
+
+// SubmittedLine words an accepted passive submission of n packages. It prints
+// even when quiet, so a CI log shows the submission happened, and it must not
+// read as a pass: passive mode never learns the verdict.
+func SubmittedLine(n int) string {
+	what := "scan"
+	if n == 1 {
+		what = "scan of 1 package"
+	} else if n > 1 {
+		what = fmt.Sprintf("scan of %d packages", n)
+	}
+	return what + " submitted, not waiting for a verdict; results will appear in the Ossprey dashboard"
 }
 
 // installArgs is the classification of an install command's arguments
