@@ -90,6 +90,24 @@ curl -fsSL https://github.com/ossprey/ossprey-cli/releases/latest/download/insta
 `ossprey shim status` says which mode each shim is in, so you can tell a
 blocking install from a passive one at a glance.
 
+## What a passive install prints
+
+A passive install, `git` or `brew` command prints one line on stderr once the
+platform has accepted the scan:
+
+```text
+ossprey: scan of 65 packages submitted, not waiting for a verdict; results will appear in the Ossprey dashboard (passive)
+```
+
+That line is not a pass: malware findings appear only in the dashboard. To
+audit a CI log:
+
+| In the log | Meaning |
+|---|---|
+| `ossprey: scan ... submitted` | The scan was accepted. Look up its result in the dashboard. |
+| `ossprey: warning: could not ...` | Something failed, such as the submission or a lookup before it. The build was not affected, and the packages named may not have been checked. |
+| Nothing | No scan was submitted: the command was not an install, there was nothing to report, or it did not go through Ossprey. `OSSPREY_VERBOSE=1` gives the reason if Ossprey ran. |
+
 ## Who ran it, and in which agent session
 
 Every submission names the person and, under a coding agent, its session, so the dashboard can group what was installed by person and then by session:

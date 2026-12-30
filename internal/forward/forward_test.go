@@ -1310,8 +1310,8 @@ func TestQuietForwarder_ManifestInstallPrintsOnlyTheVerdict(t *testing.T) {
 	}
 }
 
-// Quiet, a passive install that posted says nothing.
-func TestQuietForwarder_PassiveIsSilent(t *testing.T) {
+// Quiet, a passive install that posted says so, without claiming a verdict.
+func TestQuietForwarder_PassivePrintsOnlyTheSubmission(t *testing.T) {
 	ex := &stubExec{}
 	swap(t, ex.fn, cleanSBOM)
 	swapScan(t, func(ctx context.Context, _ scanRequest) (*ossbom.SBOM, error) {
@@ -1327,8 +1327,8 @@ func TestQuietForwarder_PassiveIsSilent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if out != "" {
-		t.Errorf("want silence, got:\n%s", out)
+	if want := "ossprey: scan of 1 package submitted, not waiting for a verdict; results will appear in the Ossprey dashboard (passive)\n"; out != want {
+		t.Errorf("want only the submission line, got:\n%s", out)
 	}
 	if left := warn.Drain(ctx); left != "" {
 		t.Errorf("quiet must still drain the collector, or main's safety net prints it:\n%s", left)

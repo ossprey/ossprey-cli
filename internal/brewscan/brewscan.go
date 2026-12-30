@@ -171,7 +171,9 @@ func passive(ctx context.Context, opts Options, req request) {
 	stop()
 	if err != nil {
 		fmt.Fprintf(errOut, "ossprey: warning: could not post scan (%v)\n", err)
+		return
 	}
+	fmt.Fprintf(errOut, "ossprey: %s (passive)\n", forward.SubmittedLine(len(specs)+len(copts.Extra)))
 }
 
 func report(ctx context.Context, opts Options, sbom *ossbom.SBOM) error {

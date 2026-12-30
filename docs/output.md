@@ -105,7 +105,8 @@ ossprey: (end of uv output)
 which parse no flags of their own. Without it the forwarders print no
 collected warnings. A clean check prints one verdict line (`ossprey: no
 malware found in 65 packages (1 requested + 64 dependencies), forwarding to
-npm`), and an install that was not checked prints nothing. A malware block
+npm`), a passive install prints one line saying its scan was submitted, and an
+install that was not checked prints nothing. A malware block
 still gets the full report, and platform errors are still shown, as is the
 one-line warning when a named install's dependencies could not be resolved
 and only the named packages were checked.

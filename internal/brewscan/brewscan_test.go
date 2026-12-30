@@ -373,6 +373,9 @@ func TestRun_PassiveSubmitsAfterBrew(t *testing.T) {
 	if strings.Join(order, ",") != "brew,submit" || !c.checks[0].SubmitOnly {
 		t.Errorf("order = %v", order)
 	}
+	if out := errOut.(*bytes.Buffer).String(); !strings.Contains(out, "submitted, not waiting for a verdict") {
+		t.Errorf("an accepted submission was silent: %q", out)
+	}
 }
 
 func TestRun_RepoDependenciesAreChecked(t *testing.T) {
